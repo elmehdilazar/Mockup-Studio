@@ -1,0 +1,382 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0 / Global Safety Net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -----------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalBoundedString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalBoundedNumber(data, key, minVal, maxVal) {
+      return !(key in data) || ((data[key] is int || data[key] is float) && data[key] >= minVal && data[key] <= maxVal);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || (data[key] is bool);
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // -----------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // -----------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'autoSyncVideos', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'driveRootFolderId', 'autoSyncVideos', 'autoSyncEnabled', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isOptionalBoundedString(data, 'driveRootFolderId', 200)
+        && data.autoSyncVideos is bool
+        && isOptionalBool(data, 'autoSyncEnabled')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProject(data, projectId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'name',
+          'websiteUrl',
+          'templateId',
+          'devices',
+          'background',
+          'captureSettings',
+          'exportSettings',
+          'cloudVideoStorageEnabled',
+          'schemaVersion',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'name',
+          'websiteUrl',
+          'templateId',
+          'devices',
+          'background',
+          'captureSettings',
+          'exportSettings',
+          'videoStoryboard',
+          'driveFolderId',
+          'driveFolderName',
+          'backupFileId',
+          'cloudVideoStorageEnabled',
+          'schemaVersion',
+          'clientUpdatedAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == projectId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 160
+        && data.websiteUrl is string
+        && data.websiteUrl.size() <= 1024
+        && data.templateId is string
+        && data.templateId.size() >= 1
+        && data.templateId.size() <= 80
+        && data.devices is map
+        && data.devices.size() <= 8
+        && data.background is map
+        && data.background.size() <= 16
+        && data.captureSettings is map
+        && data.captureSettings.size() <= 16
+        && data.exportSettings is map
+        && data.exportSettings.size() <= 16
+        && (!('videoStoryboard' in data) || (data.videoStoryboard is map && data.videoStoryboard.size() <= 40))
+        && isOptionalBoundedString(data, 'driveFolderId', 200)
+        && isOptionalBoundedString(data, 'driveFolderName', 200)
+        && isOptionalBoundedString(data, 'backupFileId', 200)
+        && data.cloudVideoStorageEnabled is bool
+        && (data.schemaVersion is int || data.schemaVersion is float)
+        && data.schemaVersion >= 1
+        && data.schemaVersion <= 20
+        && (data.clientUpdatedAt is int || data.clientUpdatedAt is float)
+        && data.clientUpdatedAt >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAssetCategory(val) {
+      return val is string
+        && val.size() >= 1
+        && val.size() <= 32
+        && val in ['screenshot', 'screenshot-segment', 'brand-logo', 'brand-asset', 'audio', 'mockup', 'video', 'pdf', 'zip', 'backup'];
+    }
+
+    function isValidOptionalDevice(data) {
+      return !('device' in data)
+        || (data.device is string && data.device.size() >= 1 && data.device.size() <= 20 && data.device in ['desktop', 'laptop', 'tablet', 'smartphone']);
+    }
+
+    function isValidOptionalVariant(data) {
+      return !('variant' in data)
+        || (data.variant is string && data.variant.size() >= 1 && data.variant.size() <= 20 && data.variant in ['viewport', 'fullPage', 'active']);
+    }
+
+    function isValidProjectAsset(data, projectId, assetId) {
+      return data.keys().hasAll([
+          'id',
+          'projectId',
+          'ownerId',
+          'driveFileId',
+          'driveFolderId',
+          'name',
+          'category',
+          'mimeType',
+          'sizeBytes',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'projectId',
+          'ownerId',
+          'driveFileId',
+          'driveFolderId',
+          'name',
+          'category',
+          'device',
+          'variant',
+          'partNumber',
+          'totalParts',
+          'offsetY',
+          'mimeType',
+          'sizeBytes',
+          'contentHash',
+          'width',
+          'height',
+          'webViewLink',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == assetId
+        && isValidId(data.projectId)
+        && data.projectId == projectId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.driveFileId is string
+        && data.driveFileId.size() >= 1
+        && data.driveFileId.size() <= 200
+        && data.driveFolderId is string
+        && data.driveFolderId.size() >= 1
+        && data.driveFolderId.size() <= 200
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 255
+        && isValidAssetCategory(data.category)
+        && isValidOptionalDevice(data)
+        && isValidOptionalVariant(data)
+        && isOptionalBoundedNumber(data, 'partNumber', 1, 500)
+        && isOptionalBoundedNumber(data, 'totalParts', 1, 500)
+        && isOptionalBoundedNumber(data, 'offsetY', 0, 200000)
+        && data.mimeType is string
+        && data.mimeType.size() >= 1
+        && data.mimeType.size() <= 120
+        && (data.sizeBytes is int || data.sizeBytes is float)
+        && data.sizeBytes >= 0
+        && data.sizeBytes <= 5368709120
+        && isOptionalBoundedString(data, 'contentHash', 128)
+        && isOptionalBoundedNumber(data, 'width', 0, 20000)
+        && isOptionalBoundedNumber(data, 'height', 0, 80000)
+        && isOptionalBoundedString(data, 'webViewLink', 1024)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function ownsParentProject(projectId) {
+      return exists(/databases/$(database)/documents/projects/$(projectId))
+        && get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection 1: /users/{userId} (PII & Private Drive Preferences)
+    // -----------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: update Google Drive root folder or automatic sync / video preferences
+          incoming().diff(existing()).affectedKeys().hasOnly(['driveRootFolderId', 'autoSyncVideos', 'autoSyncEnabled', 'updatedAt'])
+        );
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection 2: /projects/{projectId} (Project Metadata & Storyboards)
+    // -----------------------------------------------------------------------
+    match /projects/{projectId} {
+      // Allow checking existence for a verified user (resource == null returns not-found)
+      // while strictly denying reads of any existing document owned by another account.
+      allow get: if isVerifiedUser()
+        && isValidId(projectId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isVerifiedUser()
+        && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(projectId)
+        && isValidProject(incoming(), projectId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(projectId)
+        && isValidProject(incoming(), projectId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: sync project layout, settings, and storyboard metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name',
+            'websiteUrl',
+            'templateId',
+            'devices',
+            'background',
+            'captureSettings',
+            'exportSettings',
+            'videoStoryboard',
+            'driveFolderId',
+            'driveFolderName',
+            'backupFileId',
+            'cloudVideoStorageEnabled',
+            'schemaVersion',
+            'clientUpdatedAt',
+            'updatedAt'
+          ])
+          ||
+          // Action: update Drive folder / backup / cloud video preference only
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'driveFolderId',
+            'driveFolderName',
+            'backupFileId',
+            'cloudVideoStorageEnabled',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(projectId)
+        && existing().ownerId == request.auth.uid;
+
+      // ---------------------------------------------------------------------
+      // Collection 3: /projects/{projectId}/assets/{assetId} (Master Gate)
+      // ---------------------------------------------------------------------
+      match /assets/{assetId} {
+        allow get: if isVerifiedUser()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && ownsParentProject(projectId)
+          && (resource == null || existing().ownerId == request.auth.uid);
+
+        allow list: if isVerifiedUser()
+          && isValidId(projectId)
+          && ownsParentProject(projectId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && isValidProjectAsset(incoming(), projectId, assetId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && ownsParentProject(projectId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && isValidProjectAsset(incoming(), projectId, assetId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().id == existing().id
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && ownsParentProject(projectId)
+          && (
+            // Action: replace or refresh Google Drive file reference metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'driveFileId',
+              'driveFolderId',
+              'name',
+              'mimeType',
+              'sizeBytes',
+              'contentHash',
+              'width',
+              'height',
+              'partNumber',
+              'totalParts',
+              'offsetY',
+              'webViewLink',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(projectId)
+          && isValidId(assetId)
+          && existing().ownerId == request.auth.uid
+          && ownsParentProject(projectId);
+      }
+    }
+  }
+}

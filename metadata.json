@@ -1,0 +1,6 @@
+{
+  "name": "Mockup Studio",
+  "description": "Universal online website mockup generator with real responsive browser captures, photorealistic device frames, interactive canvas editor, and 4K export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

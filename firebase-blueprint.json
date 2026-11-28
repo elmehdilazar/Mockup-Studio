@@ -1,0 +1,302 @@
+{
+  "entities": {
+    "UserCloudProfile": {
+      "title": "UserCloudProfile",
+      "description": "Private cloud storage settings and root Google Drive folder reference for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "driveRootFolderId": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Google Drive folder ID for the root 'Mockup Studio' folder."
+        },
+        "autoSyncVideos": {
+          "type": "boolean",
+          "description": "Opt-in toggle for uploading rendered MP4/WebM videos to Google Drive."
+        },
+        "autoSyncEnabled": {
+          "type": "boolean",
+          "description": "Opt-in toggle for automatic debounced cloud synchronization of project metadata and screenshots."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "autoSyncVideos", "createdAt", "updatedAt"]
+    },
+    "CloudProject": {
+      "title": "CloudProject",
+      "description": "Cloud-synced website mockup project metadata, layout settings, video storyboard, and Google Drive folder reference (no raw image/video binaries).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Stable project identifier matching the Firestore document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the project owner."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Human-readable project name."
+        },
+        "websiteUrl": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Captured website URL."
+        },
+        "templateId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Selected mockup template identifier."
+        },
+        "devices": {
+          "type": "object",
+          "description": "Device transform map for desktop, laptop, tablet, and smartphone."
+        },
+        "background": {
+          "type": "object",
+          "description": "Studio backdrop configuration."
+        },
+        "captureSettings": {
+          "type": "object",
+          "description": "Viewport dimensions and capture options."
+        },
+        "exportSettings": {
+          "type": "object",
+          "description": "Image export resolution and format preferences."
+        },
+        "videoStoryboard": {
+          "type": "object",
+          "description": "Video presentation preset, scenes, analysis metadata, and Remotion config without binary media."
+        },
+        "driveFolderId": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Google Drive folder ID dedicated to this project inside 'Mockup Studio'."
+        },
+        "driveFolderName": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Folder name created in Google Drive for this project."
+        },
+        "backupFileId": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Google Drive file ID of the latest JSON project backup manifest."
+        },
+        "cloudVideoStorageEnabled": {
+          "type": "boolean",
+          "description": "Whether rendered videos for this project are opted into Google Drive storage."
+        },
+        "schemaVersion": {
+          "type": "number",
+          "description": "Project metadata schema version."
+        },
+        "clientUpdatedAt": {
+          "type": "number",
+          "description": "Client epoch millisecond timestamp of the last local edit."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud project record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the cloud project record was updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "name",
+        "websiteUrl",
+        "templateId",
+        "devices",
+        "background",
+        "captureSettings",
+        "exportSettings",
+        "cloudVideoStorageEnabled",
+        "schemaVersion",
+        "clientUpdatedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudProjectAsset": {
+      "title": "CloudProjectAsset",
+      "description": "Metadata registry entry mapping a project asset (screenshot, segment, mockup, video, PDF, ZIP, backup) to its Google Drive file ID.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Deterministic asset identifier matching the Firestore document ID."
+        },
+        "projectId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent project document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the owner."
+        },
+        "driveFileId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Google Drive file ID."
+        },
+        "driveFolderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Google Drive parent folder ID."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255,
+          "description": "Filename stored in Google Drive."
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "screenshot",
+            "screenshot-segment",
+            "brand-logo",
+            "brand-asset",
+            "audio",
+            "mockup",
+            "video",
+            "pdf",
+            "zip",
+            "backup"
+          ],
+          "description": "Logical asset category."
+        },
+        "device": {
+          "type": "string",
+          "enum": ["desktop", "laptop", "tablet", "smartphone"],
+          "description": "Associated responsive device for screenshots."
+        },
+        "variant": {
+          "type": "string",
+          "enum": ["viewport", "fullPage", "active"],
+          "description": "Screenshot capture variant."
+        },
+        "partNumber": {
+          "type": "number",
+          "description": "1-based segment index for multi-part full-page screenshots."
+        },
+        "totalParts": {
+          "type": "number",
+          "description": "Total segment count for multi-part full-page screenshots."
+        },
+        "offsetY": {
+          "type": "number",
+          "description": "Vertical pixel offset for multi-part screenshots."
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "MIME type of the file stored in Google Drive."
+        },
+        "sizeBytes": {
+          "type": "number",
+          "description": "File size in bytes."
+        },
+        "contentHash": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "SHA-256 hex digest used for duplicate detection."
+        },
+        "width": {
+          "type": "number",
+          "description": "Image or video width in pixels."
+        },
+        "height": {
+          "type": "number",
+          "description": "Image or video height in pixels."
+        },
+        "webViewLink": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Google Drive webViewLink URL."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the asset record was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the asset record was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "projectId",
+        "ownerId",
+        "driveFileId",
+        "driveFolderId",
+        "name",
+        "category",
+        "mimeType",
+        "sizeBytes",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserCloudProfile" },
+      "description": "Private cloud storage profile and root Google Drive folder ID owned strictly by userId."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/CloudProject" },
+      "description": "Project metadata, layout settings, storyboards, and Google Drive folder reference owned strictly by ownerId."
+    },
+    "/projects/{projectId}/assets/{assetId}": {
+      "schema": { "$ref": "#/entities/CloudProjectAsset" },
+      "description": "Google Drive file ID registry entries belonging to a parent CloudProject."
+    }
+  }
+}

@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en" class="dark" style="background-color:#09090b;color:#f4f4f5">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mockup Studio — Universal Website Mockup Generator</title>
+    <meta name="description" content="Capture real responsive screenshots of any public website and compose photorealistic multi-device mockups with 4K export." />
+    <meta property="og:title" content="Mockup Studio — Universal Website Mockup Generator" />
+    <meta property="og:description" content="Capture real responsive screenshots of any public website and compose photorealistic multi-device mockups with 4K export." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap" rel="stylesheet" />
+    <script>
+      (function () {
+        function isExternalExtensionError(filename, stack) {
+          var src = String(filename || '');
+          var stk = String(stack || '');
+          return (
+            src.indexOf('chrome-extension://') === 0 ||
+            src.indexOf('moz-extension://') === 0 ||
+            (stk.indexOf('chrome-extension://') !== -1 && stk.indexOf(location.origin) === -1)
+          );
+        }
+
+        function showBootFallback(reason) {
+          if (window.__MOCKUP_STUDIO_MOUNTED__) return;
+          var existing = document.getElementById('boot-recovery-overlay');
+          if (existing) return;
+          var root = document.getElementById('root');
+          if (root && root.childElementCount > 0) return;
+
+          var box = document.createElement('div');
+          box.id = 'boot-recovery-overlay';
+          box.style.cssText =
+            'position:fixed;inset:0;z-index:99999;background:#09090b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;padding:24px;font-family:system-ui,-apple-system,sans-serif;';
+          box.innerHTML =
+            '<div style="max-width:520px;width:100%;border:1px solid #27272a;background:#111116;border-radius:16px;padding:24px;box-shadow:0 24px 64px rgba(0,0,0,0.6);">' +
+            '<h1 style="margin:0 0 8px;font-size:16px;font-weight:600;color:#fafafa;">Mockup Studio Failed to Start</h1>' +
+            '<p style="margin:0 0 12px;font-size:13px;line-height:1.5;color:#a1a1aa;">A startup script or module failed to load before the interface mounted. Your saved projects are untouched.</p>' +
+            '<pre id="boot-recovery-detail" style="margin:0 0 16px;padding:10px 12px;border-radius:8px;background:#18181b;border:1px solid rgba(239,68,68,0.25);color:#fca5a5;font-size:12px;white-space:pre-wrap;word-break:break-word;max-height:140px;overflow:auto;"></pre>' +
+            '<div style="display:flex;gap:10px;flex-wrap:wrap;">' +
+            '<button id="boot-retry-btn" type="button" style="padding:8px 14px;border-radius:8px;border:none;background:#2563eb;color:#fff;font-size:12px;font-weight:600;cursor:pointer;">Reload Application</button>' +
+            '<button id="boot-safe-btn" type="button" style="padding:8px 14px;border-radius:8px;border:1px solid #3f3f46;background:#18181b;color:#e4e4e7;font-size:12px;font-weight:500;cursor:pointer;">Open in Safe Mode</button>' +
+            '</div>' +
+            '</div>';
+          document.body.appendChild(box);
+          var detailEl = document.getElementById('boot-recovery-detail');
+          if (detailEl) detailEl.textContent = String(reason || 'Startup timeout while loading modules.');
+          var retryBtn = document.getElementById('boot-retry-btn');
+          if (retryBtn) retryBtn.onclick = function () { window.location.reload(); };
+          var safeBtn = document.getElementById('boot-safe-btn');
+          if (safeBtn) {
+            safeBtn.onclick = function () {
+              try { sessionStorage.setItem('mockup-studio-safe-mode', '1'); } catch (e) {}
+              var url = new URL(window.location.href);
+              url.searchParams.set('safeMode', '1');
+              window.location.replace(url.toString());
+            };
+          }
+        }
+
+        window.addEventListener(
+          'error',
+          function (event) {
+            if (isExternalExtensionError(event.filename, event.error && event.error.stack)) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              return;
+            }
+            if (!window.__MOCKUP_STUDIO_MOUNTED__) {
+              var msg = (event.error && (event.error.stack || event.error.message)) || event.message || 'Module failed to load';
+              showBootFallback(msg);
+            }
+          },
+          true
+        );
+
+        window.addEventListener('unhandledrejection', function (event) {
+          if (!window.__MOCKUP_STUDIO_MOUNTED__) {
+            var reason = event.reason && (event.reason.stack || event.reason.message || String(event.reason));
+            showBootFallback(reason || 'Unhandled startup rejection');
+          }
+        });
+
+        window.setTimeout(function () {
+          if (!window.__MOCKUP_STUDIO_MOUNTED__) {
+            showBootFallback('Application modules took too long to initialize. Try reloading or opening Safe Mode.');
+          }
+        }, 15000);
+      })();
+    </script>
+  </head>
+  <body class="bg-[#09090B] text-[#F4F4F5] antialiased selection:bg-blue-500/30 selection:text-white" style="background-color:#09090b;color:#f4f4f5">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
