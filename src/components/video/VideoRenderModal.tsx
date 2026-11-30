@@ -124,8 +124,6 @@ export function VideoRenderModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, isRendering, onClose]);
 
-  if (!isOpen) return null;
-
   const isValidatedReady =
     stage === 'ready' &&
     !isRendering &&
@@ -327,6 +325,8 @@ export function VideoRenderModal({
     handleDownloadClick();
     await handleUploadVideoToDrive();
   };
+
+  if (!isOpen) return null;
 
   return (
     <div
