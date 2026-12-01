@@ -516,6 +516,20 @@ function fitSegmentsIntoSinglePng(segmentBuffers, maxWidth = MAX_OUTPUT_IMAGE_DI
   return { buffer, width: dstW, height: dstH, originalWidth, originalHeight };
 }
 
+// server/stickyHeaderHelper.ts
+function computeSafeTileStep(params) {
+  const remainingCss = Math.max(0, params.segmentEndDocY - params.desiredDocY);
+  const desiredTileCss = Math.min(params.viewportHeight, remainingCss);
+  const clipY = Math.max(0, params.desiredDocY - params.actualScrollY);
+  const maxAvailableInViewport = Math.max(0, params.viewportHeight - clipY);
+  const clipHeight = Math.min(desiredTileCss, maxAvailableInViewport);
+  return {
+    clipY,
+    clipHeight,
+    nextDocY: params.desiredDocY + clipHeight
+  };
+}
+
 // server/captureService.ts
 var DEFAULT_VIEWPORTS = {
   desktop: { width: 1920, height: 1080 },
@@ -810,7 +824,9 @@ async function preparePageForFullPageCapture(page, viewport, maxFullPageHeight) 
         new Promise((resolve) => setTimeout(resolve, 4e3))
       ]);
       window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-      await new Promise((resolve) => setTimeout(resolve, 180));
+      window.dispatchEvent(new Event("scroll"));
+      await new Promise((resolve) => setTimeout(resolve, 220));
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const finalDocHeight = Math.max(
         document.documentElement?.scrollHeight || 0,
         document.body?.scrollHeight || 0,
@@ -832,7 +848,482 @@ async function preparePageForFullPageCapture(page, viewport, maxFullPageHeight) 
   );
   return result;
 }
-async function captureSegmentedFullPage(page, viewport, deviceScaleFactor, documentHeightCss, maxSegmentHeightPx, maxFullPageHeightCss, onProgress) {
+async function neutralizeStickyAndFixedForCapture(page, viewport) {
+  return page.evaluate(
+    async ({ vpW, vpH }) => {
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      window.dispatchEvent(new Event("scroll"));
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const win = window;
+      if (win.__mockupCaptureStickyState) {
+        const prev = win.__mockupCaptureStickyState;
+        if (prev.styleEl && prev.styleEl.parentNode) {
+          prev.styleEl.parentNode.removeChild(prev.styleEl);
+        }
+        const entries = Array.from(prev.originals.entries()).reverse();
+        for (let i = 0; i < entries.length; i++) {
+          const el = entries[i][0];
+          const propMap = entries[i][1];
+          for (const [prop, saved] of propMap.entries()) {
+            if (saved.value) {
+              el.style.setProperty(prop, saved.value, saved.priority);
+            } else {
+              el.style.removeProperty(prop);
+            }
+          }
+        }
+        delete win.__mockupCaptureStickyState;
+      }
+      const styleEl = document.createElement("style");
+      styleEl.id = "__mockup-capture-helper-style__";
+      styleEl.textContent = "html, body { scroll-behavior: auto !important; } *, *::before, *::after { transition-duration: 0s !important; transition-delay: 0s !important; }";
+      (document.head || document.documentElement).appendChild(styleEl);
+      const originals = /* @__PURE__ */ new Map();
+      const neutralizedSet = /* @__PURE__ */ new Set();
+      const hideOnScrollElements = /* @__PURE__ */ new Set();
+      const initialInFlowTopElements = /* @__PURE__ */ new Map();
+      const initialDocHeight = Math.max(
+        document.documentElement?.scrollHeight || 0,
+        document.body?.scrollHeight || 0,
+        document.documentElement?.offsetHeight || 0,
+        document.body?.offsetHeight || 0,
+        window.innerHeight || vpH
+      );
+      const headerTokenRe = /(?:^|[\s_-])(header|navbar|nav-bar|topbar|top-bar|masthead|announcement|promo-bar|banner|site-nav|main-nav|primary-nav|sticky-nav|sticky-header|fixed-header|toolbar|menubar|subnav|sub-nav)(?:$|[\s_-])/i;
+      const modalTokenRe = /(?:^|[\s_-])(modal|dialog|drawer|backdrop|overlay|lightbox|cookie|consent|toast|snackbar|chat|intercom|crisp|drift|zendesk|hubspot)(?:$|[\s_-])/i;
+      const allElements = [];
+      const rootStack = [document];
+      while (rootStack.length > 0) {
+        const root = rootStack.pop();
+        const nodes = root.querySelectorAll("*");
+        for (let i = 0; i < nodes.length; i++) {
+          const node = nodes[i];
+          if (node instanceof HTMLElement) {
+            allElements.push(node);
+          }
+          if (node.shadowRoot) {
+            rootStack.push(node.shadowRoot);
+          }
+        }
+      }
+      const snapshots = [];
+      for (let i = 0; i < allElements.length; i++) {
+        const el = allElements[i];
+        if (el === document.documentElement || el === document.body) continue;
+        const cs = window.getComputedStyle(el);
+        const pos = cs.position;
+        const tag = (el.tagName || "").toLowerCase();
+        const role = (el.getAttribute("role") || "").toLowerCase();
+        const cls = typeof el.className === "string" ? el.className : "";
+        const tokens = `${el.id || ""} ${cls}`;
+        const headerLike = role !== "dialog" && role !== "alertdialog" && (tag === "header" || tag === "nav" || role === "banner" || role === "navigation" || headerTokenRe.test(tokens) && (!modalTokenRe.test(tokens) || headerTokenRe.test(tokens)));
+        if (pos === "fixed" || pos === "sticky") {
+          const opacity = Number.parseFloat(cs.opacity || "1");
+          const r = el.getBoundingClientRect();
+          const isVisible = cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse" && Number.isFinite(opacity) && opacity > 0.01 && r.width > 0.5 && r.height > 0.5;
+          if (!isVisible) continue;
+          const parsedZ = Number.parseInt(cs.zIndex, 10);
+          snapshots.push({
+            el,
+            pos,
+            rect: {
+              top: r.top,
+              left: r.left,
+              right: r.right,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height
+            },
+            offsetWidth: el.offsetWidth,
+            offsetHeight: el.offsetHeight,
+            hasTransform: cs.transform !== "none" && cs.transform !== "",
+            headerLike,
+            zIndex: Number.isFinite(parsedZ) ? parsedZ : 0,
+            pointerEvents: cs.pointerEvents || "auto"
+          });
+        } else if (pos === "static" || pos === "relative") {
+          if (cs.display !== "none" && cs.visibility !== "hidden" && el.offsetHeight > 0 && el.offsetHeight < vpH * 0.65 && (headerLike || el.offsetWidth >= vpW * 0.25 && el.offsetTop < Math.max(520, vpH))) {
+            let cursor = el;
+            let refEl = null;
+            while (cursor && cursor !== document.body && !refEl) {
+              let sib = cursor.nextElementSibling;
+              while (sib) {
+                if (sib instanceof HTMLElement) {
+                  const scs = window.getComputedStyle(sib);
+                  if (scs.display !== "none" && (scs.position === "static" || scs.position === "relative") && sib.offsetHeight > 0) {
+                    refEl = sib;
+                    break;
+                  }
+                }
+                sib = sib.nextElementSibling;
+              }
+              cursor = cursor.parentElement;
+            }
+            initialInFlowTopElements.set(el, {
+              refEl,
+              refInitialDocTop: refEl ? refEl.getBoundingClientRect().top : 0,
+              marginTop: cs.marginTop || "0px",
+              marginBottom: cs.marginBottom || "0px",
+              heightPx: Math.round(el.getBoundingClientRect().height * 100) / 100
+            });
+          }
+        }
+      }
+      let stickyNeutralized = 0;
+      let fixedAnchored = 0;
+      for (let i = 0; i < snapshots.length; i++) {
+        const item = snapshots[i];
+        const el = item.el;
+        if (item.pos === "sticky") {
+          let propMap2 = originals.get(el);
+          if (!propMap2) {
+            propMap2 = /* @__PURE__ */ new Map();
+            originals.set(el, propMap2);
+          }
+          const stickyProps = ["position", "top", "bottom", "left", "right", "transition"];
+          for (let p = 0; p < stickyProps.length; p++) {
+            const prop = stickyProps[p];
+            if (!propMap2.has(prop)) {
+              propMap2.set(prop, {
+                value: el.style.getPropertyValue(prop),
+                priority: el.style.getPropertyPriority(prop)
+              });
+            }
+          }
+          el.style.setProperty("position", "relative", "important");
+          el.style.setProperty("top", "auto", "important");
+          el.style.setProperty("bottom", "auto", "important");
+          el.style.setProperty("left", "auto", "important");
+          el.style.setProperty("right", "auto", "important");
+          el.style.setProperty("transition", "none", "important");
+          neutralizedSet.add(el);
+          stickyNeutralized += 1;
+          continue;
+        }
+        const coversWidth = item.rect.width >= vpW * 0.9;
+        const coversHeight = item.rect.height >= vpH * 0.9;
+        if (coversWidth && coversHeight && (item.zIndex < 0 || item.pointerEvents === "none" && item.zIndex <= 0 && !item.headerLike)) {
+          continue;
+        }
+        if (item.rect.bottom <= 0 || item.rect.top >= vpH || item.rect.right <= 0 || item.rect.left >= vpW) {
+          hideOnScrollElements.add(el);
+          continue;
+        }
+        if (item.rect.height >= vpH * 0.65 && item.rect.height > 260) {
+          hideOnScrollElements.add(el);
+          continue;
+        }
+        const topThreshold = Math.max(240, vpH * 0.38);
+        const nearTop = item.rect.top >= -4 && item.rect.top <= topThreshold;
+        const spansMeaningfulWidth = item.rect.width >= vpW * 0.35 || item.headerLike;
+        const nearBottom = item.rect.bottom >= vpH - 64 && item.rect.top >= vpH * 0.5;
+        const isTopHeaderCandidate = !nearBottom && nearTop && spansMeaningfulWidth && item.rect.height <= Math.max(360, vpH * 0.5);
+        if (!isTopHeaderCandidate && !nearBottom) {
+          hideOnScrollElements.add(el);
+          continue;
+        }
+        const targetDocTop = nearBottom ? Math.round(
+          Math.max(
+            item.rect.top,
+            initialDocHeight - Math.max(0, vpH - item.rect.bottom) - item.rect.height
+          ) * 100
+        ) / 100 : item.rect.top;
+        let propMap = originals.get(el);
+        if (!propMap) {
+          propMap = /* @__PURE__ */ new Map();
+          originals.set(el, propMap);
+        }
+        const fixedProps = [
+          "position",
+          "top",
+          "left",
+          "right",
+          "bottom",
+          "width",
+          "height",
+          "min-width",
+          "max-width",
+          "min-height",
+          "max-height",
+          "box-sizing",
+          "transition"
+        ];
+        for (let p = 0; p < fixedProps.length; p++) {
+          const prop = fixedProps[p];
+          if (!propMap.has(prop)) {
+            propMap.set(prop, {
+              value: el.style.getPropertyValue(prop),
+              priority: el.style.getPropertyPriority(prop)
+            });
+          }
+        }
+        const widthPx = item.hasTransform && item.offsetWidth > 0 ? item.offsetWidth : Math.round(item.rect.width * 100) / 100;
+        const heightPx = item.hasTransform && item.offsetHeight > 0 ? item.offsetHeight : Math.round(item.rect.height * 100) / 100;
+        el.style.setProperty("position", "absolute", "important");
+        el.style.setProperty("top", "0px", "important");
+        el.style.setProperty("left", "0px", "important");
+        el.style.setProperty("right", "auto", "important");
+        el.style.setProperty("bottom", "auto", "important");
+        el.style.setProperty("width", `${widthPx}px`, "important");
+        el.style.setProperty("height", `${heightPx}px`, "important");
+        el.style.setProperty("min-width", "0px", "important");
+        el.style.setProperty("max-width", "none", "important");
+        el.style.setProperty("min-height", "0px", "important");
+        el.style.setProperty("max-height", "none", "important");
+        el.style.setProperty("box-sizing", "border-box", "important");
+        el.style.setProperty("transition", "none", "important");
+        const probeRect = el.getBoundingClientRect();
+        const deltaTop = Math.round((targetDocTop - probeRect.top) * 100) / 100;
+        const deltaLeft = Math.round((item.rect.left - probeRect.left) * 100) / 100;
+        el.style.setProperty("top", `${deltaTop}px`, "important");
+        el.style.setProperty("left", `${deltaLeft}px`, "important");
+        const finalRect = el.getBoundingClientRect();
+        let isClippedOrShifted = Math.abs(finalRect.top - targetDocTop) > 3 || Math.abs(finalRect.left - item.rect.left) > 3;
+        if (!isClippedOrShifted) {
+          let ancestor = el.parentElement || (el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null);
+          while (ancestor && ancestor !== document.body && ancestor !== document.documentElement) {
+            const acs = window.getComputedStyle(ancestor);
+            const clipsY = acs.overflowY === "hidden" || acs.overflowY === "clip" || acs.overflowY === "scroll" || acs.overflowY === "auto";
+            const clipsX = acs.overflowX === "hidden" || acs.overflowX === "clip" || acs.overflowX === "scroll" || acs.overflowX === "auto";
+            if (clipsY || clipsX) {
+              const ar = ancestor.getBoundingClientRect();
+              if (clipsY && (ar.top > finalRect.top + 2 || ar.bottom < finalRect.bottom - 2) || clipsX && (ar.left > finalRect.left + 2 || ar.right < finalRect.right - 2)) {
+                isClippedOrShifted = true;
+                break;
+              }
+            }
+            ancestor = ancestor.parentElement || (ancestor.getRootNode() instanceof ShadowRoot ? ancestor.getRootNode().host : null);
+          }
+        }
+        if (isClippedOrShifted) {
+          for (const [prop, saved] of propMap.entries()) {
+            if (saved.value) {
+              el.style.setProperty(prop, saved.value, saved.priority);
+            } else {
+              el.style.removeProperty(prop);
+            }
+          }
+          originals.delete(el);
+          hideOnScrollElements.add(el);
+        } else {
+          neutralizedSet.add(el);
+          fixedAnchored += 1;
+        }
+      }
+      win.__mockupCaptureStickyState = {
+        styleEl,
+        originals,
+        neutralizedSet,
+        hideOnScrollElements,
+        initialInFlowTopElements,
+        initialDocHeight
+      };
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return {
+        stickyNeutralized,
+        fixedAnchored,
+        hiddenOnScroll: hideOnScrollElements.size
+      };
+    },
+    { vpW: viewport.width, vpH: viewport.height }
+  );
+}
+async function guardScrolledTileStickyElements(page, viewport, targetY) {
+  return page.evaluate(
+    async ({ vpW, vpH, scrollTargetY }) => {
+      const win = window;
+      const state = win.__mockupCaptureStickyState;
+      const headerTokenRe = /(?:^|[\s_-])(header|navbar|nav-bar|topbar|top-bar|masthead|announcement|promo-bar|banner|site-nav|main-nav|primary-nav|sticky-nav|sticky-header|fixed-header|toolbar|menubar|subnav|sub-nav)(?:$|[\s_-])/i;
+      if (scrollTargetY > 0 && state) {
+        for (const el of state.hideOnScrollElements) {
+          let propMap = state.originals.get(el);
+          if (!propMap) {
+            propMap = /* @__PURE__ */ new Map();
+            state.originals.set(el, propMap);
+          }
+          const hideProps = ["visibility", "opacity", "pointer-events"];
+          for (let p = 0; p < hideProps.length; p++) {
+            const prop = hideProps[p];
+            if (!propMap.has(prop)) {
+              propMap.set(prop, {
+                value: el.style.getPropertyValue(prop),
+                priority: el.style.getPropertyPriority(prop)
+              });
+            }
+          }
+          el.style.setProperty("visibility", "hidden", "important");
+          el.style.setProperty("opacity", "0", "important");
+          el.style.setProperty("pointer-events", "none", "important");
+        }
+      }
+      window.scrollTo({ top: scrollTargetY, left: 0, behavior: "instant" });
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (scrollTargetY > 0 && state) {
+        for (let pass = 0; pass < 2; pass++) {
+          let flowRestored = false;
+          const currentDocHeight = Math.max(
+            document.documentElement?.scrollHeight || 0,
+            document.body?.scrollHeight || 0,
+            document.documentElement?.offsetHeight || 0,
+            document.body?.offsetHeight || 0,
+            window.innerHeight || vpH
+          );
+          const docHeightShrank = currentDocHeight < state.initialDocHeight - 8;
+          const rootStack = [document];
+          while (rootStack.length > 0) {
+            const root = rootStack.pop();
+            const nodes = root.querySelectorAll("*");
+            for (let i = 0; i < nodes.length; i++) {
+              const node = nodes[i];
+              if (node.shadowRoot) {
+                rootStack.push(node.shadowRoot);
+              }
+              if (!(node instanceof HTMLElement)) continue;
+              if (node === document.documentElement || node === document.body) continue;
+              const cs = window.getComputedStyle(node);
+              const pos = cs.position;
+              if (pos !== "fixed" && pos !== "sticky") continue;
+              const opacity = Number.parseFloat(cs.opacity || "1");
+              const r = node.getBoundingClientRect();
+              const isVisible = cs.display !== "none" && cs.visibility !== "hidden" && cs.visibility !== "collapse" && Number.isFinite(opacity) && opacity > 0.01 && r.width > 0.5 && r.height > 0.5;
+              if (!isVisible) continue;
+              const tag = (node.tagName || "").toLowerCase();
+              const role = (node.getAttribute("role") || "").toLowerCase();
+              const cls = typeof node.className === "string" ? node.className : "";
+              const headerLike = tag === "header" || tag === "nav" || role === "banner" || role === "navigation" || headerTokenRe.test(`${node.id || ""} ${cls}`);
+              const parsedZ = Number.parseInt(cs.zIndex, 10);
+              const zIndex = Number.isFinite(parsedZ) ? parsedZ : 0;
+              if (pos === "fixed" && r.width >= vpW * 0.9 && r.height >= vpH * 0.9 && (zIndex < 0 || cs.pointerEvents === "none" && zIndex <= 0 && !headerLike)) {
+                continue;
+              }
+              let propMap = state.originals.get(node);
+              if (!propMap) {
+                propMap = /* @__PURE__ */ new Map();
+                state.originals.set(node, propMap);
+              }
+              if (pos === "sticky") {
+                const stickyProps = ["position", "top", "bottom", "left", "right", "transition"];
+                for (let p = 0; p < stickyProps.length; p++) {
+                  const prop = stickyProps[p];
+                  if (!propMap.has(prop)) {
+                    propMap.set(prop, {
+                      value: node.style.getPropertyValue(prop),
+                      priority: node.style.getPropertyPriority(prop)
+                    });
+                  }
+                }
+                node.style.setProperty("position", "relative", "important");
+                node.style.setProperty("top", "auto", "important");
+                node.style.setProperty("bottom", "auto", "important");
+                node.style.setProperty("left", "auto", "important");
+                node.style.setProperty("right", "auto", "important");
+                node.style.setProperty("transition", "none", "important");
+                state.neutralizedSet.add(node);
+                continue;
+              }
+              const inFlowMeta = state.initialInFlowTopElements.get(node);
+              let shiftedLayout = docHeightShrank;
+              if (inFlowMeta && inFlowMeta.refEl && inFlowMeta.refEl.isConnected) {
+                const currentRefDocTop = inFlowMeta.refEl.getBoundingClientRect().top + window.scrollY;
+                shiftedLayout = currentRefDocTop < inFlowMeta.refInitialDocTop - 4;
+              }
+              if (inFlowMeta && shiftedLayout) {
+                const flowProps = [
+                  "position",
+                  "top",
+                  "bottom",
+                  "left",
+                  "right",
+                  "margin-top",
+                  "margin-bottom",
+                  "height",
+                  "box-sizing",
+                  "transition"
+                ];
+                for (let p = 0; p < flowProps.length; p++) {
+                  const prop = flowProps[p];
+                  if (!propMap.has(prop)) {
+                    propMap.set(prop, {
+                      value: node.style.getPropertyValue(prop),
+                      priority: node.style.getPropertyPriority(prop)
+                    });
+                  }
+                }
+                node.style.setProperty("position", "relative", "important");
+                node.style.setProperty("top", "auto", "important");
+                node.style.setProperty("bottom", "auto", "important");
+                node.style.setProperty("left", "auto", "important");
+                node.style.setProperty("right", "auto", "important");
+                node.style.setProperty("margin-top", inFlowMeta.marginTop, "important");
+                node.style.setProperty("margin-bottom", inFlowMeta.marginBottom, "important");
+                if (inFlowMeta.heightPx > 0) {
+                  node.style.setProperty("height", `${inFlowMeta.heightPx}px`, "important");
+                  node.style.setProperty("box-sizing", "border-box", "important");
+                }
+                node.style.setProperty("transition", "none", "important");
+                state.neutralizedSet.add(node);
+                flowRestored = true;
+              } else {
+                const hideProps = ["visibility", "opacity", "pointer-events"];
+                for (let p = 0; p < hideProps.length; p++) {
+                  const prop = hideProps[p];
+                  if (!propMap.has(prop)) {
+                    propMap.set(prop, {
+                      value: node.style.getPropertyValue(prop),
+                      priority: node.style.getPropertyPriority(prop)
+                    });
+                  }
+                }
+                node.style.setProperty("visibility", "hidden", "important");
+                node.style.setProperty("opacity", "0", "important");
+                node.style.setProperty("pointer-events", "none", "important");
+                state.hideOnScrollElements.add(node);
+              }
+            }
+          }
+          if (!flowRestored) {
+            break;
+          }
+          window.scrollTo({ top: scrollTargetY, left: 0, behavior: "instant" });
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }
+      }
+      return {
+        actualScrollY: Math.round(window.scrollY),
+        viewportHeight: window.innerHeight
+      };
+    },
+    { vpW: viewport.width, vpH: viewport.height, scrollTargetY: targetY }
+  );
+}
+async function restoreStickyAndFixedAfterCapture(page) {
+  await page.evaluate(() => {
+    const win = window;
+    const state = win.__mockupCaptureStickyState;
+    if (state) {
+      if (state.styleEl && state.styleEl.parentNode) {
+        state.styleEl.parentNode.removeChild(state.styleEl);
+      }
+      const entries = Array.from(state.originals.entries()).reverse();
+      for (let i = 0; i < entries.length; i++) {
+        const el = entries[i][0];
+        const propMap = entries[i][1];
+        for (const [prop, saved] of propMap.entries()) {
+          if (saved.value) {
+            el.style.setProperty(prop, saved.value, saved.priority);
+          } else {
+            el.style.removeProperty(prop);
+          }
+        }
+      }
+      delete win.__mockupCaptureStickyState;
+    }
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    window.dispatchEvent(new Event("scroll"));
+  }).catch(() => {
+  });
+}
+async function captureSegmentedFullPage(page, viewport, deviceScaleFactor, documentHeightCss, maxSegmentHeightPx, maxFullPageHeightCss, onProgress, manageStickyLifecycle = true) {
   const plan = planVerticalSegments({
     documentHeightCss,
     viewportWidthCss: viewport.width,
@@ -846,8 +1337,10 @@ async function captureSegmentedFullPage(page, viewport, deviceScaleFactor, docum
     Math.max(1, Math.floor(MAX_OUTPUT_IMAGE_DIMENSION / deviceScaleFactor))
   );
   const capturedSegments = [];
-  let hiddenStickyApplied = false;
   let runningPhysicalOffsetY = 0;
+  if (manageStickyLifecycle) {
+    await neutralizeStickyAndFixedForCapture(page, viewport);
+  }
   try {
     for (const seg of plan.segments) {
       onProgress?.(`Capturing part ${seg.partNumber} of ${seg.totalParts}...`);
@@ -855,36 +1348,14 @@ async function captureSegmentedFullPage(page, viewport, deviceScaleFactor, docum
       let y = seg.cssOffsetY;
       const segEndCssY = seg.cssOffsetY + seg.cssHeight;
       while (y < segEndCssY) {
-        const remainingCss = segEndCssY - y;
-        const desiredTileCss = Math.min(viewport.height, remainingCss);
-        if (y > 0 && !hiddenStickyApplied) {
-          await page.evaluate(() => {
-            const elements = Array.from(document.querySelectorAll("*"));
-            for (const el of elements) {
-              const style = window.getComputedStyle(el);
-              if (style.position === "fixed" || style.position === "sticky") {
-                if (style.visibility !== "hidden" && style.display !== "none") {
-                  el.dataset.mockupPrevVisibility = el.style.visibility || "";
-                  el.dataset.mockupHiddenSticky = "1";
-                  el.style.setProperty("visibility", "hidden", "important");
-                }
-              }
-            }
-          });
-          hiddenStickyApplied = true;
-        }
-        const scrollState = await page.evaluate(async (targetY) => {
-          window.scrollTo({ top: targetY, left: 0, behavior: "instant" });
-          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-          return {
-            actualScrollY: Math.round(window.scrollY),
-            viewportHeight: window.innerHeight
-          };
-        }, y);
-        const clipY = Math.max(0, y - scrollState.actualScrollY);
-        const maxAvailableInViewport = Math.max(0, viewport.height - clipY);
-        const clipHeight = Math.min(desiredTileCss, maxAvailableInViewport);
-        if (clipHeight <= 0) {
+        const scrollState = await guardScrolledTileStickyElements(page, viewport, y);
+        const tileStep = computeSafeTileStep({
+          desiredDocY: y,
+          segmentEndDocY: segEndCssY,
+          actualScrollY: scrollState.actualScrollY,
+          viewportHeight: viewport.height
+        });
+        if (tileStep.clipHeight <= 0) {
           break;
         }
         const tileBuffer = await page.screenshot({
@@ -892,14 +1363,14 @@ async function captureSegmentedFullPage(page, viewport, deviceScaleFactor, docum
           fullPage: false,
           clip: {
             x: 0,
-            y: clipY,
+            y: tileStep.clipY,
             width: maxClipWidthCss,
-            height: clipHeight
+            height: tileStep.clipHeight
           },
           animations: "disabled"
         });
         tiles.push(tileBuffer);
-        y += clipHeight;
+        y = tileStep.nextDocY;
       }
       if (tiles.length === 0) {
         continue;
@@ -923,18 +1394,8 @@ async function captureSegmentedFullPage(page, viewport, deviceScaleFactor, docum
       runningPhysicalOffsetY += stitched.height;
     }
   } finally {
-    if (hiddenStickyApplied) {
-      await page.evaluate(() => {
-        for (const el of Array.from(
-          document.querySelectorAll('[data-mockup-hidden-sticky="1"]')
-        )) {
-          el.style.visibility = el.dataset.mockupPrevVisibility || "";
-          delete el.dataset.mockupPrevVisibility;
-          delete el.dataset.mockupHiddenSticky;
-        }
-        window.scrollTo({ top: 0, left: 0, behavior: "instant" });
-      }).catch(() => {
-      });
+    if (manageStickyLifecycle) {
+      await restoreStickyAndFixedAfterCapture(page);
     }
   }
   if (capturedSegments.length === 0) {
@@ -1106,105 +1567,112 @@ ${inspection.htmlSnippet}`
       const estimatedPhysicalW = Math.round(viewport.width * deviceScaleFactor);
       const estimatedPhysicalH = Math.round(targetCssHeight * deviceScaleFactor);
       const fitsInSingleImageLimit = !truncated && estimatedPhysicalW <= MAX_OUTPUT_IMAGE_DIMENSION && estimatedPhysicalH <= safeMaxSegH;
-      let nativeSingleBuffer = null;
-      if (fitsInSingleImageLimit) {
-        onProgress?.("Capturing full page (1 of 1)...");
-        try {
-          const candidate = await page.screenshot({
-            type: "png",
-            fullPage: true,
-            animations: "disabled"
-          });
-          const dims = readPngDimensions(candidate);
-          const actualCssH = Math.round(dims.height / deviceScaleFactor);
-          if (dims.width <= MAX_OUTPUT_IMAGE_DIMENSION && dims.height <= safeMaxSegH && actualCssH >= targetCssHeight - 32) {
-            nativeSingleBuffer = candidate;
+      await neutralizeStickyAndFixedForCapture(page, viewport);
+      try {
+        let nativeSingleBuffer = null;
+        if (fitsInSingleImageLimit) {
+          onProgress?.("Capturing full page (1 of 1)...");
+          try {
+            const candidate = await page.screenshot({
+              type: "png",
+              fullPage: true,
+              animations: "disabled"
+            });
+            const dims = readPngDimensions(candidate);
+            const actualCssH = Math.round(dims.height / deviceScaleFactor);
+            if (dims.width <= MAX_OUTPUT_IMAGE_DIMENSION && dims.height <= safeMaxSegH && actualCssH >= targetCssHeight - 32) {
+              nativeSingleBuffer = candidate;
+            }
+          } catch {
+            nativeSingleBuffer = null;
           }
-        } catch {
-          nativeSingleBuffer = null;
         }
-      }
-      if (nativeSingleBuffer) {
-        const dims = readPngDimensions(nativeSingleBuffer);
-        totalWidth = dims.width;
-        totalHeight = dims.height;
-        resultSegments = [
-          {
-            partNumber: 1,
-            totalParts: 1,
-            dataUrl: `data:image/png;base64,${nativeSingleBuffer.toString("base64")}`,
-            width: dims.width,
-            height: dims.height,
-            offsetY: 0,
-            cssOffsetY: 0,
-            cssHeight: Math.round(dims.height / deviceScaleFactor)
+        if (nativeSingleBuffer) {
+          const dims = readPngDimensions(nativeSingleBuffer);
+          totalWidth = dims.width;
+          totalHeight = dims.height;
+          resultSegments = [
+            {
+              partNumber: 1,
+              totalParts: 1,
+              dataUrl: `data:image/png;base64,${nativeSingleBuffer.toString("base64")}`,
+              width: dims.width,
+              height: dims.height,
+              offsetY: 0,
+              cssOffsetY: 0,
+              cssHeight: Math.round(dims.height / deviceScaleFactor)
+            }
+          ];
+        } else if (captureMode === "fullPageFit4000") {
+          tiledCapture = true;
+          const segmented = await captureSegmentedFullPage(
+            page,
+            viewport,
+            deviceScaleFactor,
+            targetCssHeight,
+            MAX_OUTPUT_IMAGE_DIMENSION,
+            maxFullPageHeight,
+            (msg) => onProgress?.(`${msg} (Fit to ${safeMaxSegH})`),
+            false
+          );
+          onProgress?.(`Scaling full page to fit within ${MAX_OUTPUT_IMAGE_DIMENSION}\xD7${safeMaxSegH}px...`);
+          const fitted = fitSegmentsIntoSinglePng(
+            segmented.segments.map((s) => s.buffer),
+            MAX_OUTPUT_IMAGE_DIMENSION,
+            safeMaxSegH
+          );
+          const verifiedDims = readPngDimensions(fitted.buffer);
+          totalWidth = verifiedDims.width;
+          totalHeight = verifiedDims.height;
+          resultSegments = [
+            {
+              partNumber: 1,
+              totalParts: 1,
+              dataUrl: `data:image/png;base64,${fitted.buffer.toString("base64")}`,
+              width: verifiedDims.width,
+              height: verifiedDims.height,
+              offsetY: 0,
+              cssOffsetY: 0,
+              cssHeight: Math.round(verifiedDims.height / deviceScaleFactor)
+            }
+          ];
+          if (fitted.originalWidth > verifiedDims.width || fitted.originalHeight > verifiedDims.height) {
+            fitWarning = `Proportionally scaled from ${fitted.originalWidth}\xD7${fitted.originalHeight} px to ${verifiedDims.width}\xD7${verifiedDims.height} px to stay within the ${MAX_OUTPUT_IMAGE_DIMENSION}\xD7${safeMaxSegH} px resolution limit. Long pages may appear smaller; use Auto Split for full native detail.`;
           }
-        ];
-      } else if (captureMode === "fullPageFit4000") {
-        tiledCapture = true;
-        const segmented = await captureSegmentedFullPage(
-          page,
-          viewport,
-          deviceScaleFactor,
-          targetCssHeight,
-          MAX_OUTPUT_IMAGE_DIMENSION,
-          maxFullPageHeight,
-          (msg) => onProgress?.(`${msg} (Fit to ${safeMaxSegH})`)
-        );
-        onProgress?.(`Scaling full page to fit within ${MAX_OUTPUT_IMAGE_DIMENSION}\xD7${safeMaxSegH}px...`);
-        const fitted = fitSegmentsIntoSinglePng(
-          segmented.segments.map((s) => s.buffer),
-          MAX_OUTPUT_IMAGE_DIMENSION,
-          safeMaxSegH
-        );
-        const verifiedDims = readPngDimensions(fitted.buffer);
-        totalWidth = verifiedDims.width;
-        totalHeight = verifiedDims.height;
-        resultSegments = [
-          {
-            partNumber: 1,
-            totalParts: 1,
-            dataUrl: `data:image/png;base64,${fitted.buffer.toString("base64")}`,
-            width: verifiedDims.width,
-            height: verifiedDims.height,
-            offsetY: 0,
-            cssOffsetY: 0,
-            cssHeight: Math.round(verifiedDims.height / deviceScaleFactor)
+        } else {
+          tiledCapture = true;
+          const segmented = await captureSegmentedFullPage(
+            page,
+            viewport,
+            deviceScaleFactor,
+            targetCssHeight,
+            safeMaxSegH,
+            maxFullPageHeight,
+            onProgress,
+            false
+          );
+          totalWidth = segmented.totalWidth;
+          totalHeight = segmented.totalHeight;
+          resultSegments = segmented.segments.map((seg) => ({
+            partNumber: seg.partNumber,
+            totalParts: seg.totalParts,
+            dataUrl: `data:image/png;base64,${seg.buffer.toString("base64")}`,
+            width: seg.width,
+            height: seg.height,
+            offsetY: seg.offsetY,
+            cssOffsetY: seg.cssOffsetY,
+            cssHeight: seg.cssHeight
+          }));
+          if (captureMode === "fullPageSingle" && resultSegments.length > 1) {
+            resolvedCaptureMode = "fullPageAutoSplit";
+            fallbackApplied = true;
+            fallbackReason = `Full-page dimensions (${totalWidth}\xD7${totalHeight} px) exceed the ${MAX_OUTPUT_IMAGE_DIMENSION}\xD7${safeMaxSegH} px single-image limit. Automatically switched to Full Page (Auto Split) across ${resultSegments.length} ordered segments to preserve complete page quality.`;
+          } else if (captureMode === "fullPageSingle") {
+            resolvedCaptureMode = "fullPageSingle";
           }
-        ];
-        if (fitted.originalWidth > verifiedDims.width || fitted.originalHeight > verifiedDims.height) {
-          fitWarning = `Proportionally scaled from ${fitted.originalWidth}\xD7${fitted.originalHeight} px to ${verifiedDims.width}\xD7${verifiedDims.height} px to stay within the ${MAX_OUTPUT_IMAGE_DIMENSION}\xD7${safeMaxSegH} px resolution limit. Long pages may appear smaller; use Auto Split for full native detail.`;
         }
-      } else {
-        tiledCapture = true;
-        const segmented = await captureSegmentedFullPage(
-          page,
-          viewport,
-          deviceScaleFactor,
-          targetCssHeight,
-          safeMaxSegH,
-          maxFullPageHeight,
-          onProgress
-        );
-        totalWidth = segmented.totalWidth;
-        totalHeight = segmented.totalHeight;
-        resultSegments = segmented.segments.map((seg) => ({
-          partNumber: seg.partNumber,
-          totalParts: seg.totalParts,
-          dataUrl: `data:image/png;base64,${seg.buffer.toString("base64")}`,
-          width: seg.width,
-          height: seg.height,
-          offsetY: seg.offsetY,
-          cssOffsetY: seg.cssOffsetY,
-          cssHeight: seg.cssHeight
-        }));
-        if (captureMode === "fullPageSingle" && resultSegments.length > 1) {
-          resolvedCaptureMode = "fullPageAutoSplit";
-          fallbackApplied = true;
-          fallbackReason = `Full-page dimensions (${totalWidth}\xD7${totalHeight} px) exceed the ${MAX_OUTPUT_IMAGE_DIMENSION}\xD7${safeMaxSegH} px single-image limit. Automatically switched to Full Page (Auto Split) across ${resultSegments.length} ordered segments to preserve complete page quality.`;
-        } else if (captureMode === "fullPageSingle") {
-          resolvedCaptureMode = "fullPageSingle";
-        }
+      } finally {
+        await restoreStickyAndFixedAfterCapture(page);
       }
     }
     return {

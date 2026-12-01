@@ -491,6 +491,8 @@ export function serializeVideoStoryboardMap(
 
   const rawMap: Record<string, unknown> = {
     stylePreset: optionalBoundedString(videoState.stylePreset, 80),
+    activeCustomTemplateId: optionalBoundedString(videoState.activeCustomTemplateId, 80),
+    activeCustomTemplateName: optionalBoundedString(videoState.activeCustomTemplateName, 100),
     creationMode: optionalBoundedString(videoState.creationMode, 40),
     targetDurationSec: clampFiniteNumber(videoState.targetDurationSec, 30, 5, 300),
     resolution: optionalBoundedString(videoState.resolution, 20),

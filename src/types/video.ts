@@ -752,6 +752,9 @@ export interface VideoProjectState {
   creativeConcept?: CreativeDirectionConcept | null;
   soundDesign?: SoundDesignConfig;
   morphProConfig?: MorphProConfig;
+  // Custom Remotion Template (MSTP) reference
+  activeCustomTemplateId?: string | null;
+  activeCustomTemplateName?: string | null;
 }
 
 export interface VeoCapabilities {

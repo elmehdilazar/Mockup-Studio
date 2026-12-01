@@ -20,6 +20,8 @@ import {
 import type { VideoRenderProgress } from './videoExportPipeline';
 import { verifyLocalVideoBlob } from './videoArtifactVerifier';
 import { WebsitePresentationComposition } from '../remotion/WebsitePresentationComposition';
+import type { ActiveCustomTemplateRuntimePayload } from '../types/customTemplate';
+import { ensureApprovedAdvancedTemplateLoaded } from '../remotion/customRegistry';
 import {
   buildRemotionInputProps,
   calculateRemotionTimeline,
@@ -446,10 +448,11 @@ export async function renderWebsiteVideoOnWeb(params: {
   project: MockupProject;
   videoState: VideoProjectState;
   resolvedAudioUrl?: string | null;
+  customTemplate?: ActiveCustomTemplateRuntimePayload | null;
   onProgress: (progress: VideoRenderProgress) => void;
   signal?: AbortSignal;
 }): Promise<VerifiedVideoRuntimeArtifact> {
-  const { project, videoState, resolvedAudioUrl, onProgress, signal } = params;
+  const { project, videoState, resolvedAudioUrl, customTemplate, onProgress, signal } = params;
   const resolved = resolveEffectiveExportConfig(videoState);
   const {
     config,
@@ -469,8 +472,17 @@ export async function renderWebsiteVideoOnWeb(params: {
     resolvedAudioUrl && !videoState.soundDesign?.silentExport
   );
 
+  if (
+    customTemplate &&
+    customTemplate.templateType === 'advanced-remotion' &&
+    customTemplate.approvedForExecution
+  ) {
+    await ensureApprovedAdvancedTemplateLoaded(customTemplate.templateId);
+  }
+
   const inputProps = buildRemotionInputProps(project, videoState, {
     resolvedAudioUrl: shouldIncludeAudio ? resolvedAudioUrl || undefined : undefined,
+    customTemplate: customTemplate || null,
   });
   const timeline = calculateRemotionTimeline(videoState.scenes, fps, videoState.stylePreset);
   const totalFrames = timeline.totalFrames;

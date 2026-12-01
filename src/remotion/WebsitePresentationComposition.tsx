@@ -11,7 +11,9 @@ import {
   getIntensityMultiplier,
   getPresetVisualProfile,
   resolveBrandAccent,
+  type RemotionPresetVisualProfile,
 } from './presets';
+import { getLoadedApprovedAdvancedTemplate } from './customRegistry';
 import {
   calculateRemotionTimeline,
   type RemotionScreenshotSource,
@@ -142,12 +144,56 @@ const SingleSceneRenderer: React.FC<SingleSceneRendererProps> = ({
   totalScenes,
   input,
 }) => {
-  const profile = useMemo(() => getPresetVisualProfile(input.stylePreset), [input.stylePreset]);
-  const accent = useMemo(
-    () => resolveBrandAccent(input.analysis, profile),
-    [input.analysis, profile]
-  );
-  const secondaryAccent = input.analysis?.brandColors?.secondary || accent;
+  const profile = useMemo<RemotionPresetVisualProfile>(() => {
+    const base = getPresetVisualProfile(input.stylePreset);
+    const customTheme = input.customTemplate?.theme;
+    if (!customTheme) return base;
+    return {
+      ...base,
+      isLightTheme: customTheme.isLightTheme,
+      bgBase: customTheme.bgBase || base.bgBase,
+      bgSecondary: customTheme.bgSecondary || base.bgSecondary,
+      surfaceColor: customTheme.surfaceColor || base.surfaceColor,
+      borderColor: customTheme.borderColor || base.borderColor,
+      textPrimary: customTheme.textPrimary || base.textPrimary,
+      textMuted: customTheme.textMuted || base.textMuted,
+      accentFallback: customTheme.accentColor || base.accentFallback,
+      showBlueprintGrid: customTheme.showBlueprintGrid,
+      showEditorialRules: customTheme.showEditorialRules,
+      showRadialGlow: customTheme.showRadialGlow,
+      frameStyle: customTheme.frameStyle || base.frameStyle,
+      frameRadiusPx:
+        typeof customTheme.frameRadiusPx === 'number'
+          ? customTheme.frameRadiusPx
+          : base.frameRadiusPx,
+      editorialSerif:
+        typeof customTheme.editorialSerif === 'boolean'
+          ? customTheme.editorialSerif
+          : base.editorialSerif,
+      headlineTransform: customTheme.headlineTransform || base.headlineTransform,
+      chapterNumbers:
+        typeof customTheme.chapterNumbers === 'boolean'
+          ? customTheme.chapterNumbers
+          : base.chapterNumbers,
+      springConfig: input.customTemplate?.animationConfig?.springConfig || base.springConfig,
+    };
+  }, [input.stylePreset, input.customTemplate]);
+
+  const accent = useMemo(() => {
+    if (input.customTemplate?.customization?.accentColorOverride) {
+      return input.customTemplate.customization.accentColorOverride;
+    }
+    if (input.customTemplate?.theme?.accentColor) {
+      return input.customTemplate.theme.accentColor;
+    }
+    return resolveBrandAccent(input.analysis, profile);
+  }, [input.analysis, input.customTemplate, profile]);
+
+  const secondaryAccent =
+    input.customTemplate?.customization?.secondaryColorOverride ||
+    input.customTemplate?.theme?.secondaryAccentColor ||
+    input.analysis?.brandColors?.secondary ||
+    accent;
   const intensityMul =
     getIntensityMultiplier(input.animationIntensity || 'balanced') *
     getCreativeFactor(input.creativeLevel || 'extra-creative') *
@@ -451,6 +497,21 @@ const SingleSceneRenderer: React.FC<SingleSceneRendererProps> = ({
         domain={copy.footerLabel}
         isRtl={copy.isRtl}
       />
+      {input.customTemplate?.decorativeSvgDataUrl && (
+        <img
+          src={input.customTemplate.decorativeSvgDataUrl}
+          alt=""
+          style={{
+            position: 'absolute',
+            right: 28,
+            bottom: 24,
+            width: 84,
+            height: 84,
+            opacity: 0.32,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
       {renderContent()}
     </AbsoluteFill>
   );
@@ -468,8 +529,27 @@ export const WebsitePresentationComposition: React.FC<RemotionWebsiteInputProps>
     [props.scenes, fps, props.stylePreset]
   );
 
+  // Developer-approved Type B Advanced Remotion Composition dispatch (zero eval)
+  if (
+    props.customTemplate &&
+    props.customTemplate.templateType === 'advanced-remotion' &&
+    props.customTemplate.approvedForExecution &&
+    props.assetBindings
+  ) {
+    const ApprovedComponent = getLoadedApprovedAdvancedTemplate(props.customTemplate.templateId);
+    if (ApprovedComponent) {
+      return (
+        <ApprovedComponent
+          input={props}
+          bindings={props.assetBindings}
+          customTemplate={props.customTemplate}
+        />
+      );
+    }
+  }
+
   // Dedicated Cinematic Responsive Morph — Pro continuous 6-scene composition
-  if (props.stylePreset === 'cinematic-responsive-morph-pro') {
+  if (!props.customTemplate && props.stylePreset === 'cinematic-responsive-morph-pro') {
     return <CinematicResponsiveMorphProComposition {...props} />;
   }
 

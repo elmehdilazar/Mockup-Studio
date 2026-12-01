@@ -8,6 +8,7 @@ import {
   Layers,
   LayoutGrid,
   Loader2,
+  Package,
   Palette,
   Plus,
   RefreshCw,
@@ -15,7 +16,19 @@ import {
   Sparkles,
   Type,
   Wand2,
+  X,
 } from 'lucide-react';
+import type {
+  ActiveCustomTemplateRuntimePayload,
+  StoredCustomTemplate,
+} from '../../types/customTemplate';
+import { getCustomTemplate, listCustomTemplates } from '../../lib/customTemplateStorage';
+import {
+  applyCustomTemplateToVideoState,
+  buildActiveCustomTemplateRuntimePayload,
+} from '../../lib/customTemplateRuntime';
+import { buildUniversalTemplateAssetBindings } from '../../lib/templateAssetBindings';
+import { ensureApprovedAdvancedTemplateLoaded } from '../../remotion/customRegistry';
 import type { MockupProject } from '../../types/mockup';
 import {
   DEFAULT_MORPH_PRO_CONFIG,
@@ -99,6 +112,9 @@ const AiVideoWorkflowPanel = lazy(() =>
 );
 const TemplateGalleryModal = lazy(() =>
   import('./TemplateGalleryModal').then((m) => ({ default: m.TemplateGalleryModal }))
+);
+const CustomTemplateEditorModal = lazy(() =>
+  import('./CustomTemplateEditorModal').then((m) => ({ default: m.CustomTemplateEditorModal }))
 );
 
 interface VideoStudioWorkspaceProps {
@@ -186,6 +202,11 @@ export function VideoStudioWorkspace({
   const [workflowStatus, setWorkflowStatus] = useState<string | null>(null);
   const [workflowError, setWorkflowError] = useState<string | null>(null);
   const [isTemplateGalleryOpen, setIsTemplateGalleryOpen] = useState(false);
+  const [activeCustomTemplate, setActiveCustomTemplate] = useState<StoredCustomTemplate | null>(null);
+  const [activeCustomRuntime, setActiveCustomRuntime] =
+    useState<ActiveCustomTemplateRuntimePayload | null>(null);
+  const [customTemplateCount, setCustomTemplateCount] = useState(0);
+  const [isActiveCustomEditorOpen, setIsActiveCustomEditorOpen] = useState(false);
   const [showCreativeControls, setShowCreativeControls] = useState(false);
   const [showAdvancedExport, setShowAdvancedExport] = useState(false);
   const [showMorphProSettings, setShowMorphProSettings] = useState(false);
@@ -310,12 +331,66 @@ export function VideoStudioWorkspace({
     return soundEnabled ? synthAudioUrl : null;
   }, [videoState.soundDesign?.silentExport, videoState.audioTrack?.audioId, soundEnabled, synthAudioUrl]);
 
+  // Lightweight count of installed custom templates
+  useEffect(() => {
+    let cancelled = false;
+    listCustomTemplates()
+      .then((list) => {
+        if (!cancelled) setCustomTemplateCount(list.length);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Lazily hydrate ONLY the currently active custom template (plus approved Type B module if needed)
+  useEffect(() => {
+    const id = videoState.activeCustomTemplateId;
+    if (!id) {
+      setActiveCustomTemplate(null);
+      setActiveCustomRuntime(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const tpl = await getCustomTemplate(id);
+        if (cancelled) return;
+        if (!tpl) {
+          setActiveCustomTemplate(null);
+          setActiveCustomRuntime(null);
+          return;
+        }
+        if (
+          tpl.manifest.templateType === 'advanced-remotion' &&
+          tpl.developerApproval?.approved
+        ) {
+          await ensureApprovedAdvancedTemplateLoaded(tpl.templateId);
+        }
+        const runtime = await buildActiveCustomTemplateRuntimePayload(tpl);
+        if (cancelled) return;
+        setActiveCustomTemplate(tpl);
+        setActiveCustomRuntime(runtime);
+      } catch {
+        if (!cancelled) {
+          setActiveCustomTemplate(null);
+          setActiveCustomRuntime(null);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [videoState.activeCustomTemplateId]);
+
   const remotionInputProps = useMemo(
     () =>
       buildRemotionInputProps(project, videoState, {
         resolvedAudioUrl: resolvedAudioUrl || undefined,
+        customTemplate: activeCustomRuntime,
       }),
-    [project, videoState, resolvedAudioUrl]
+    [project, videoState, resolvedAudioUrl, activeCustomRuntime]
   );
 
   const sceneIdsKey = useMemo(
@@ -506,6 +581,8 @@ export function VideoStudioWorkspace({
     onUpdateVideoState((prev) => ({
       ...prev,
       stylePreset: styleId,
+      activeCustomTemplateId: null,
+      activeCustomTemplateName: null,
       generationMode: 'template',
       targetDurationSec: computedTotal,
       fps: isMorphPro ? 60 : prev.fps,
@@ -522,9 +599,46 @@ export function VideoStudioWorkspace({
           }
         : prev.morphProConfig,
     }));
+    setActiveCustomTemplate(null);
+    setActiveCustomRuntime(null);
     setSelectedSceneId(nextScenes[0]?.id || null);
     setCurrentTimeSec(1.8);
   };
+
+  const handleSelectCustomTemplate = useCallback(
+    async (template: StoredCustomTemplate) => {
+      if (
+        template.manifest.templateType === 'advanced-remotion' &&
+        template.developerApproval?.approved
+      ) {
+        await ensureApprovedAdvancedTemplateLoaded(template.templateId);
+      }
+      const runtime = await buildActiveCustomTemplateRuntimePayload(template);
+      setActiveCustomTemplate(template);
+      setActiveCustomRuntime(runtime);
+      let firstSceneId: string | null = null;
+      onUpdateVideoState((prev) => {
+        const bindings = buildUniversalTemplateAssetBindings(project, prev);
+        const next = applyCustomTemplateToVideoState(prev, template, bindings);
+        firstSceneId = next.scenes[0]?.id || null;
+        return next;
+      });
+      if (firstSceneId) setSelectedSceneId(firstSceneId);
+      setCurrentTimeSec(1.2);
+      setIsPlaying(false);
+    },
+    [onUpdateVideoState, project]
+  );
+
+  const handleClearCustomTemplate = useCallback(() => {
+    setActiveCustomTemplate(null);
+    setActiveCustomRuntime(null);
+    onUpdateVideoState((prev) => ({
+      ...prev,
+      activeCustomTemplateId: null,
+      activeCustomTemplateName: null,
+    }));
+  }, [onUpdateVideoState]);
 
   const handleCustomizeTemplate = (styleId: VideoStylePresetId, suggestedDurationSec?: number) => {
     handleStyleChange(styleId, suggestedDurationSec);
@@ -847,12 +961,16 @@ export function VideoStudioWorkspace({
         ...prev,
         analysis,
         stylePreset: nextStylePreset,
+        activeCustomTemplateId: null,
+        activeCustomTemplateName: null,
         generationMode: activeMode,
         creativeSeed: nextSeed,
         creativeConcept: aiResult.concept || prev.creativeConcept || null,
         scenes: finalScenes,
         storyboardSource: aiResult.scenes ? aiResult.source : 'deterministic',
       }));
+      setActiveCustomTemplate(null);
+      setActiveCustomRuntime(null);
 
       setSelectedSceneId(finalScenes[0]?.id || null);
       setCurrentTimeSec(0);
@@ -942,6 +1060,7 @@ export function VideoStudioWorkspace({
               project: renderProject,
               videoState,
               resolvedAudioUrl,
+              customTemplate: activeCustomRuntime,
               onProgress: (prog) => {
                 setExportStage(prog.phase);
                 setRenderProgress(prog);
@@ -1188,7 +1307,7 @@ export function VideoStudioWorkspace({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-zinc-700 bg-[#17171D] hover:bg-zinc-800 text-zinc-100 text-xs font-medium transition-colors cursor-pointer whitespace-nowrap"
             >
               <LayoutGrid className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
-              Templates (21)
+              Templates (21{customTemplateCount > 0 ? ` + ${customTemplateCount}` : ''})
             </button>
 
             <select
@@ -1376,6 +1495,43 @@ export function VideoStudioWorkspace({
           </div>
         )}
       </div>
+
+      {/* Active Custom Template Strip */}
+      {studioTab === 'timeline' && activeCustomTemplate && (
+        <div className="shrink-0 border-b border-blue-500/25 bg-blue-500/8 px-3 sm:px-5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <Package className="w-3.5 h-3.5 text-blue-400 shrink-0" aria-hidden="true" />
+            <span className="font-medium text-blue-100 truncate">
+              Custom Template: {activeCustomTemplate.manifest.name}
+            </span>
+            <span className="px-1.5 py-0.5 rounded bg-blue-500/15 border border-blue-500/30 font-mono text-[10px] text-blue-200 shrink-0">
+              v{activeCustomTemplate.manifest.version} ·{' '}
+              {activeCustomTemplate.manifest.templateType === 'advanced-remotion'
+                ? 'Type B Remotion'
+                : 'Type A Declarative'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsActiveCustomEditorOpen(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-blue-500/40 bg-blue-600/20 hover:bg-blue-600/30 text-blue-100 text-[11px] font-medium transition-colors cursor-pointer"
+            >
+              <Sliders className="w-3 h-3" aria-hidden="true" />
+              Customize &amp; Export
+            </button>
+            <button
+              type="button"
+              onClick={handleClearCustomTemplate}
+              title="Revert to built-in template"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-700 bg-zinc-900/70 hover:bg-zinc-800 text-zinc-300 text-[11px] transition-colors cursor-pointer"
+            >
+              <X className="w-3 h-3" aria-hidden="true" />
+              Exit Custom
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Expandable Cinematic Responsive Morph — Pro Customization Panel */}
       {studioTab === 'timeline' &&
@@ -1753,7 +1909,7 @@ export function VideoStudioWorkspace({
         </div>
       )}
 
-      {/* Visual Template Gallery Modal (21 Real Remotion Templates, lazy-loaded on demand) */}
+      {/* Visual Template Gallery Modal (21 Built-In + Custom Remotion Template Manager) */}
       {isTemplateGalleryOpen && (
         <AppErrorBoundary
           scopeLabel="Template Gallery"
@@ -1766,14 +1922,67 @@ export function VideoStudioWorkspace({
               project={project}
               videoState={videoState}
               activeStyleId={videoState.stylePreset}
+              activeCustomTemplateId={videoState.activeCustomTemplateId}
               safeMode={safeMode}
+              driveConnected={driveConnected}
               onSelectTemplate={(styleId, suggestedDurationSec) =>
                 handleStyleChange(styleId, suggestedDurationSec)
               }
               onCustomizeTemplate={(styleId, suggestedDurationSec) =>
                 handleCustomizeTemplate(styleId, suggestedDurationSec)
               }
+              onSelectCustomTemplate={(template) => {
+                void handleSelectCustomTemplate(template);
+              }}
+              onCustomTemplatesChanged={(list) => {
+                setCustomTemplateCount(list.length);
+                const currentId = latestVideoStateRef.current.activeCustomTemplateId;
+                if (currentId) {
+                  const updated = list.find((item) => item.templateId === currentId) || null;
+                  if (updated) {
+                    void (async () => {
+                      if (
+                        updated.manifest.templateType === 'advanced-remotion' &&
+                        updated.developerApproval?.approved
+                      ) {
+                        await ensureApprovedAdvancedTemplateLoaded(updated.templateId);
+                      }
+                      const runtime = await buildActiveCustomTemplateRuntimePayload(updated);
+                      setActiveCustomTemplate(updated);
+                      setActiveCustomRuntime(runtime);
+                    })();
+                  } else {
+                    setActiveCustomTemplate(null);
+                    setActiveCustomRuntime(null);
+                  }
+                }
+              }}
               onClose={() => setIsTemplateGalleryOpen(false)}
+            />
+          </Suspense>
+        </AppErrorBoundary>
+      )}
+
+      {/* Quick Customize & Export Modal for the Active Custom Template */}
+      {isActiveCustomEditorOpen && activeCustomTemplate && (
+        <AppErrorBoundary
+          scopeLabel="Custom Template Editor"
+          onReturnToDashboard={() => setIsActiveCustomEditorOpen(false)}
+          onEnableSafeMode={onEnableSafeMode}
+        >
+          <Suspense fallback={null}>
+            <CustomTemplateEditorModal
+              isOpen={isActiveCustomEditorOpen}
+              mode="edit"
+              template={activeCustomTemplate}
+              initialTab="customize"
+              project={project}
+              videoState={videoState}
+              onSaved={(saved) => {
+                void handleSelectCustomTemplate(saved);
+                setIsActiveCustomEditorOpen(false);
+              }}
+              onClose={() => setIsActiveCustomEditorOpen(false)}
             />
           </Suspense>
         </AppErrorBoundary>

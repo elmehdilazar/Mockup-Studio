@@ -11,7 +11,12 @@ import type {
   VideoStylePresetId,
   WebsiteAnalysis,
 } from '../types/video';
+import type {
+  ActiveCustomTemplateRuntimePayload,
+  UniversalTemplateAssetBindings,
+} from '../types/customTemplate';
 import { getAssetSegments, isAssetFullPage } from '../lib/screenshotExport';
+import { buildUniversalTemplateAssetBindings } from '../lib/templateAssetBindings';
 
 export interface RemotionScreenshotSource {
   device: DeviceKind;
@@ -44,6 +49,8 @@ export interface RemotionWebsiteInputProps extends Record<string, unknown> {
   audioFadeInSec?: number;
   audioFadeOutSec?: number;
   morphProConfig?: MorphProConfig;
+  customTemplate?: ActiveCustomTemplateRuntimePayload | null;
+  assetBindings?: UniversalTemplateAssetBindings;
 }
 
 export interface RemotionSceneTiming {
@@ -229,7 +236,10 @@ export function calculateRemotionTimeline(
 export function buildRemotionInputProps(
   project: MockupProject,
   videoState: VideoProjectState,
-  options?: { resolvedAudioUrl?: string }
+  options?: {
+    resolvedAudioUrl?: string;
+    customTemplate?: ActiveCustomTemplateRuntimePayload | null;
+  }
 ): RemotionWebsiteInputProps {
   const soundDesign = videoState.soundDesign;
   const allowAudio = Boolean(!soundDesign?.silentExport);
@@ -239,6 +249,9 @@ export function buildRemotionInputProps(
   const resolvedAudio = allowAudio
     ? options?.resolvedAudioUrl || uploadedAudioUrl
     : undefined;
+  const assetBindings = buildUniversalTemplateAssetBindings(project, videoState, {
+    resolvedAudioUrl: resolvedAudio,
+  });
 
   return {
     projectName: project.name || videoState.analysis?.siteName || 'Website Presentation',
@@ -260,5 +273,7 @@ export function buildRemotionInputProps(
     audioFadeInSec: soundDesign?.fadeInSec ?? 0.45,
     audioFadeOutSec: soundDesign?.fadeOutSec ?? 0.9,
     morphProConfig: videoState.morphProConfig,
+    customTemplate: options?.customTemplate || null,
+    assetBindings,
   };
 }
