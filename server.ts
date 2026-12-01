@@ -50,6 +50,27 @@ import type {
   VideoStylePresetId,
   WebsiteAnalysis,
 } from './src/types/video';
+import type {
+  AiTemplateComplexity,
+  AiTemplateCreativeIntensity,
+  AiTemplateGenerationSettings,
+  AiTemplateReferenceImage,
+  AiTemplateRefinementScope,
+  DeclarativeTemplateConfig,
+  TemplateAnimationConfig,
+  TemplateAspectRatio,
+  TemplateManifest,
+  TemplateStoryboardDefinition,
+} from './src/types/customTemplate';
+import {
+  AI_TEMPLATE_MODEL,
+  AiTemplateGeneratorError,
+  generateAiTemplateVariationsWithGemini,
+  generateAiTemplateWithGemini,
+  getAiTemplateGeneratorStatus,
+  refineAiTemplateWithGemini,
+  regenerateAiTemplateSceneWithGemini,
+} from './server/aiTemplateGenerator';
 
 dotenv.config();
 
@@ -818,6 +839,293 @@ async function createApp(): Promise<http.Server> {
     }
 
     streamRange(0, file.sizeBytes - 1, false);
+  });
+
+  // ============================================================================
+  // Native AI Template Generator API Routes (/api/templates/*)
+  // ============================================================================
+  app.use('/api/templates', express.json({ limit: '15mb' }));
+
+  const ALLOWED_AI_INTENSITIES = new Set<AiTemplateCreativeIntensity>([
+    'minimal',
+    'premium',
+    'extra-creative',
+    'experimental',
+  ]);
+  const ALLOWED_AI_COMPLEXITIES = new Set<AiTemplateComplexity>(['clean', 'layered', 'cinematic']);
+  const ALLOWED_AI_ASPECTS = new Set<TemplateAspectRatio>(['16:9', '1:1', '9:16']);
+  const ALLOWED_AI_LANGS = new Set(['en', 'fr', 'ar']);
+  const ALLOWED_REFINEMENT_SCOPES = new Set<AiTemplateRefinementScope>([
+    'entire-template',
+    'single-scene',
+    'storyboard',
+    'animation-sequence',
+    'device-composition',
+    'typography',
+    'background',
+    'transitions',
+  ]);
+  const ALLOWED_REF_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+  const validateAiTemplateSettings = (
+    raw: unknown
+  ): { ok: true; settings: AiTemplateGenerationSettings } | { ok: false; error: string } => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return { ok: false, error: 'Missing generation settings object.' };
+    }
+    const obj = raw as Record<string, unknown>;
+    const description = typeof obj.description === 'string' ? obj.description.trim() : '';
+    if (description.length < 8) {
+      return {
+        ok: false,
+        error: 'Please enter a creative description of at least 8 characters.',
+      };
+    }
+    if (description.length > 4000) {
+      return { ok: false, error: 'Creative description must be 4,000 characters or fewer.' };
+    }
+
+    const durationSec = Number(obj.durationSec);
+    if (!Number.isFinite(durationSec) || durationSec < 5 || durationSec > 180) {
+      return { ok: false, error: 'Video duration must be between 5 and 180 seconds.' };
+    }
+
+    const creativeIntensity = ALLOWED_AI_INTENSITIES.has(
+      obj.creativeIntensity as AiTemplateCreativeIntensity
+    )
+      ? (obj.creativeIntensity as AiTemplateCreativeIntensity)
+      : 'premium';
+    const aspectRatio = ALLOWED_AI_ASPECTS.has(obj.aspectRatio as TemplateAspectRatio)
+      ? (obj.aspectRatio as TemplateAspectRatio)
+      : '16:9';
+    const animationComplexity = ALLOWED_AI_COMPLEXITIES.has(
+      obj.animationComplexity as AiTemplateComplexity
+    )
+      ? (obj.animationComplexity as AiTemplateComplexity)
+      : 'layered';
+    const language = ALLOWED_AI_LANGS.has(String(obj.language))
+      ? (obj.language as 'en' | 'fr' | 'ar')
+      : 'en';
+
+    const referenceImages: AiTemplateReferenceImage[] = [];
+    if (Array.isArray(obj.referenceImages)) {
+      if (obj.referenceImages.length > 3) {
+        return { ok: false, error: 'Maximum 3 reference images are allowed.' };
+      }
+      for (const item of obj.referenceImages) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const mimeType = String(rec.mimeType || '');
+        const dataUrl = String(rec.dataUrl || '');
+        if (!ALLOWED_REF_IMAGE_MIMES.has(mimeType)) {
+          return {
+            ok: false,
+            error: 'Reference images must be PNG, JPEG, or WebP.',
+          };
+        }
+        if (!dataUrl.startsWith(`data:${mimeType};base64,`) || dataUrl.length > 3_600_000) {
+          return {
+            ok: false,
+            error: 'Each reference image must be a valid base64 image under 2.5 MB.',
+          };
+        }
+        referenceImages.push({
+          id: String(rec.id || `ref-${referenceImages.length + 1}`).slice(0, 64),
+          name: String(rec.name || `reference-${referenceImages.length + 1}`).slice(0, 120),
+          mimeType: mimeType as AiTemplateReferenceImage['mimeType'],
+          dataUrl,
+          sizeBytes: Number(rec.sizeBytes) || dataUrl.length,
+        });
+      }
+    }
+
+    return {
+      ok: true,
+      settings: {
+        templateName:
+          typeof obj.templateName === 'string' && obj.templateName.trim()
+            ? obj.templateName.trim().slice(0, 80)
+            : undefined,
+        description,
+        creativeIntensity,
+        durationSec: Math.round(durationSec),
+        aspectRatio,
+        animationComplexity,
+        language,
+        preferredVisualStyle:
+          typeof obj.preferredVisualStyle === 'string' && obj.preferredVisualStyle.trim()
+            ? obj.preferredVisualStyle.trim().slice(0, 240)
+            : undefined,
+        referenceTemplateId:
+          typeof obj.referenceTemplateId === 'string' && obj.referenceTemplateId.trim()
+            ? obj.referenceTemplateId.trim().slice(0, 80)
+            : undefined,
+        referenceTemplateName:
+          typeof obj.referenceTemplateName === 'string' && obj.referenceTemplateName.trim()
+            ? obj.referenceTemplateName.trim().slice(0, 120)
+            : undefined,
+        referenceImages: referenceImages.length > 0 ? referenceImages : undefined,
+      },
+    };
+  };
+
+  const sendAiTemplateError = (res: Response, err: unknown, fallbackMessage: string) => {
+    if (err instanceof AiTemplateGeneratorError) {
+      res.status(err.statusCode).json({
+        error: err.message,
+        code: err.code,
+        validationErrors: err.validationErrors,
+      });
+      return;
+    }
+    const msg = err instanceof Error ? err.message : fallbackMessage;
+    res.status(500).json({ error: msg, code: 'AI_TEMPLATE_INTERNAL_ERROR' });
+  };
+
+  app.get('/api/templates/ai-status', (_req, res) => {
+    res.json(getAiTemplateGeneratorStatus());
+  });
+
+  app.post('/api/templates/ai-generate', captureRateLimiter, async (req, res) => {
+    try {
+      const body = (req.body || {}) as { settings?: unknown };
+      const validated = validateAiTemplateSettings(body.settings);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error, code: 'INVALID_REQUEST' });
+        return;
+      }
+      const bundle = await generateAiTemplateWithGemini(validated.settings);
+      res.json({ bundle, model: AI_TEMPLATE_MODEL });
+    } catch (err) {
+      sendAiTemplateError(res, err, 'Failed to generate AI video template.');
+    }
+  });
+
+  app.post('/api/templates/ai-variations', captureRateLimiter, async (req, res) => {
+    try {
+      const body = (req.body || {}) as { settings?: unknown; count?: unknown };
+      const validated = validateAiTemplateSettings(body.settings);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error, code: 'INVALID_REQUEST' });
+        return;
+      }
+      const requestedCount = Math.max(2, Math.min(3, Number(body.count) || 3));
+      const variations = await generateAiTemplateVariationsWithGemini(
+        validated.settings,
+        requestedCount
+      );
+      res.json({ variations, model: AI_TEMPLATE_MODEL });
+    } catch (err) {
+      sendAiTemplateError(res, err, 'Failed to generate creative template variations.');
+    }
+  });
+
+  app.post('/api/templates/ai-refine', captureRateLimiter, async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        currentBundle?: {
+          manifest?: TemplateManifest;
+          templateConfig?: DeclarativeTemplateConfig;
+          storyboard?: TemplateStoryboardDefinition;
+          animationConfig?: TemplateAnimationConfig;
+          readmeMarkdown?: string;
+        };
+        instruction?: unknown;
+        scope?: unknown;
+        targetSceneId?: unknown;
+        settings?: unknown;
+      };
+
+      const instruction = typeof body.instruction === 'string' ? body.instruction.trim() : '';
+      if (instruction.length < 3 || instruction.length > 2000) {
+        res.status(400).json({
+          error: 'Please enter a refinement instruction between 3 and 2,000 characters.',
+          code: 'INVALID_REQUEST',
+        });
+        return;
+      }
+      const scope = ALLOWED_REFINEMENT_SCOPES.has(body.scope as AiTemplateRefinementScope)
+        ? (body.scope as AiTemplateRefinementScope)
+        : 'entire-template';
+
+      const cb = body.currentBundle;
+      if (!cb?.manifest || !cb?.templateConfig || !cb?.storyboard || !cb?.animationConfig) {
+        res.status(400).json({
+          error: 'Current template bundle is required for AI refinement.',
+          code: 'INVALID_REQUEST',
+        });
+        return;
+      }
+
+      const validated = validateAiTemplateSettings(body.settings);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error, code: 'INVALID_REQUEST' });
+        return;
+      }
+
+      const bundle = await refineAiTemplateWithGemini({
+        currentBundle: {
+          manifest: cb.manifest,
+          templateConfig: cb.templateConfig,
+          storyboard: cb.storyboard,
+          animationConfig: cb.animationConfig,
+          readmeMarkdown: cb.readmeMarkdown,
+        },
+        instruction,
+        scope,
+        targetSceneId: typeof body.targetSceneId === 'string' ? body.targetSceneId : undefined,
+        settings: validated.settings,
+      });
+      res.json({ bundle, model: AI_TEMPLATE_MODEL });
+    } catch (err) {
+      sendAiTemplateError(res, err, 'Failed to refine AI video template.');
+    }
+  });
+
+  app.post('/api/templates/ai-regenerate-scene', captureRateLimiter, async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        currentBundle?: {
+          manifest?: TemplateManifest;
+          templateConfig?: DeclarativeTemplateConfig;
+          storyboard?: TemplateStoryboardDefinition;
+          animationConfig?: TemplateAnimationConfig;
+          readmeMarkdown?: string;
+        };
+        sceneId?: unknown;
+        instruction?: unknown;
+        settings?: unknown;
+      };
+      const cb = body.currentBundle;
+      const sceneId = typeof body.sceneId === 'string' ? body.sceneId.trim() : '';
+      if (!cb?.manifest || !cb?.templateConfig || !cb?.storyboard || !cb?.animationConfig || !sceneId) {
+        res.status(400).json({
+          error: 'Current template bundle and target sceneId are required.',
+          code: 'INVALID_REQUEST',
+        });
+        return;
+      }
+      const validated = validateAiTemplateSettings(body.settings);
+      if (!validated.ok) {
+        res.status(400).json({ error: validated.error, code: 'INVALID_REQUEST' });
+        return;
+      }
+      const bundle = await regenerateAiTemplateSceneWithGemini({
+        currentBundle: {
+          manifest: cb.manifest,
+          templateConfig: cb.templateConfig,
+          storyboard: cb.storyboard,
+          animationConfig: cb.animationConfig,
+          readmeMarkdown: cb.readmeMarkdown,
+        },
+        sceneId,
+        instruction: typeof body.instruction === 'string' ? body.instruction.trim().slice(0, 1000) : undefined,
+        settings: validated.settings,
+      });
+      res.json({ bundle, model: AI_TEMPLATE_MODEL });
+    } catch (err) {
+      sendAiTemplateError(res, err, 'Failed to regenerate scene.');
+    }
   });
 
   // In development, mount Vite middleware; in production, serve built dist/

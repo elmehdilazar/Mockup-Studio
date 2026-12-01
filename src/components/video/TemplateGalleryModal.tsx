@@ -1,4 +1,5 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { lazyWithRetry } from '../../lib/lazyWithRetry';
 import { Player, Thumbnail } from '@remotion/player';
 import {
   Check,
@@ -23,6 +24,7 @@ import {
   Star,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { MockupProject } from '../../types/mockup';
@@ -52,10 +54,8 @@ import {
   renameCustomTemplate,
   toggleFavoriteCustomTemplate,
 } from '../../lib/customTemplateStorage';
-import {
-  buildAiTemplateCreationPrompt,
-  generateAiTemplateCreatorKitZip,
-} from '../../lib/aiTemplateCreatorKit';
+import { generateAiTemplateCreatorKitZip } from '../../lib/aiTemplateCreatorKit';
+import { buildExternalAiPrompt } from '../../lib/aiTemplateSpecification';
 import {
   exportBuiltInTemplateAsMstp,
   exportCustomTemplatePackage,
@@ -68,11 +68,14 @@ import { buildUniversalTemplateAssetBindings } from '../../lib/templateAssetBind
 import { ensureApprovedAdvancedTemplateLoaded } from '../../remotion/customRegistry';
 import { AppErrorBoundary } from '../AppErrorBoundary';
 
-const TemplateImportWizardModal = lazy(() =>
+const TemplateImportWizardModal = lazyWithRetry(() =>
   import('./TemplateImportWizardModal').then((m) => ({ default: m.TemplateImportWizardModal }))
 );
-const CustomTemplateEditorModal = lazy(() =>
+const CustomTemplateEditorModal = lazyWithRetry(() =>
   import('./CustomTemplateEditorModal').then((m) => ({ default: m.CustomTemplateEditorModal }))
+);
+const AiTemplateGeneratorModal = lazyWithRetry(() =>
+  import('./AiTemplateGeneratorModal').then((m) => ({ default: m.AiTemplateGeneratorModal }))
 );
 
 const FAVORITES_STORAGE_KEY = 'mockup-studio-favorite-templates';
@@ -106,6 +109,7 @@ function downloadBlobFile(blob: Blob, fileName: string) {
 interface TemplateGalleryModalProps {
   isOpen: boolean;
   project: MockupProject;
+  projects?: MockupProject[];
   videoState: VideoProjectState;
   activeStyleId: VideoStylePresetId;
   activeCustomTemplateId?: string | null;
@@ -348,6 +352,7 @@ const TemplatePreviewCard = memo(function TemplatePreviewCard({
 export function TemplateGalleryModal({
   isOpen,
   project,
+  projects,
   videoState,
   activeStyleId,
   activeCustomTemplateId = null,
@@ -382,6 +387,10 @@ export function TemplateGalleryModal({
   const [customTemplates, setCustomTemplates] = useState<StoredCustomTemplate[]>([]);
   const [isLoadingCustom, setIsLoadingCustom] = useState(false);
   const [isImportWizardOpen, setIsImportWizardOpen] = useState(false);
+  const [aiGeneratorState, setAiGeneratorState] = useState<{
+    open: boolean;
+    initialTemplate: StoredCustomTemplate | null;
+  }>({ open: false, initialTemplate: null });
   const [updatingTemplateId, setUpdatingTemplateId] = useState<string | null>(null);
   const [editorState, setEditorState] = useState<{
     open: boolean;
@@ -482,12 +491,14 @@ export function TemplateGalleryModal({
   };
 
   const handleCopyAiPrompt = async () => {
-    const prompt = buildAiTemplateCreationPrompt();
+    const prompt = buildExternalAiPrompt();
     try {
       await navigator.clipboard.writeText(prompt);
-      showToast('Copied AI Template Creation Prompt (ready for Claude, Codex, Gemini, Antigravity).');
+      showToast('Copied External AI Prompt (synchronized with live Mockup Studio specs for Claude, Codex, Gemini, Antigravity).');
     } catch {
-      showToast('Prompt generated — clipboard access blocked by browser permissions.');
+      const blob = new Blob([prompt], { type: 'text/markdown;charset=utf-8' });
+      downloadBlobFile(blob, 'mockup-studio-external-ai-prompt.md');
+      showToast('Downloaded External AI Prompt (.md).');
     }
   };
 
@@ -752,13 +763,21 @@ export function TemplateGalleryModal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setAiGeneratorState({ open: true, initialTemplate: null })}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              Generate with AI
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 setUpdatingTemplateId(null);
                 setIsImportWizardOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#171720] hover:bg-zinc-800 text-zinc-100 font-medium cursor-pointer"
             >
-              <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+              <Upload className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
               Import Template
             </button>
             <button
@@ -774,15 +793,7 @@ export function TemplateGalleryModal({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#171720] hover:bg-zinc-800 text-zinc-100 font-medium cursor-pointer"
             >
               <FolderPlus className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
-              Create Template
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleDownloadCreatorKit()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-700 bg-[#171720] hover:bg-zinc-800 text-zinc-200 font-medium cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
-              Download AI Template Creator Kit
+              Create Manually
             </button>
             <button
               type="button"
@@ -790,7 +801,15 @@ export function TemplateGalleryModal({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-[#15151C] hover:border-zinc-700 text-zinc-300 hover:text-white font-medium cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-              Copy AI Template Creation Prompt
+              Copy External AI Prompt
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDownloadCreatorKit()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-800 bg-[#15151C] hover:border-zinc-700 text-zinc-300 hover:text-white font-medium cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+              Download AI Template Creator Kit
             </button>
           </div>
 
@@ -903,24 +922,32 @@ export function TemplateGalleryModal({
               <div className="space-y-1.5">
                 <h3 className="text-base font-semibold text-zinc-100">
                   {customTemplates.length === 0
-                    ? 'No Custom Templates Installed Yet'
+                    ? 'Create Your First Custom Video Template'
                     : 'No Custom Templates Match Your Search'}
                 </h3>
                 <p className="text-xs text-zinc-400 leading-relaxed">
-                  Import portable MSTP (.zip or .json) packages created with Claude, Codex, Gemini, or Antigravity—or open the Import Wizard to try our 3 built-in reference custom templates (Premium Swiss Editorial, Cinematic Website Construction, and Advanced Architectural Motion Design).
+                  Describe any creative video style and generate a reusable Remotion template natively with AI, import portable MSTP packages created with Claude/Codex/Gemini/Antigravity, or craft one manually.
                 </p>
               </div>
               <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setAiGeneratorState({ open: true, initialTemplate: null })}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  Generate with AI
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     setUpdatingTemplateId(null);
                     setIsImportWizardOpen(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-zinc-700 bg-[#171720] hover:bg-zinc-800 text-zinc-200 text-xs font-medium cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                  Import Template (or Load Reference Samples)
+                  <Upload className="w-3.5 h-3.5 text-blue-400" aria-hidden="true" />
+                  Import Template
                 </button>
                 <button
                   type="button"
@@ -935,7 +962,7 @@ export function TemplateGalleryModal({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-zinc-700 bg-[#171720] hover:bg-zinc-800 text-zinc-200 text-xs font-medium cursor-pointer"
                 >
                   <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  Create Declarative Template
+                  Create Manually
                 </button>
               </div>
             </div>
@@ -978,6 +1005,12 @@ export function TemplateGalleryModal({
                           <span className="px-2 py-0.5 rounded bg-black/75 border border-white/15 font-mono text-[10px] text-blue-300">
                             {isTypeB ? 'Custom · Type B TSX' : 'Custom · Type A'}
                           </span>
+                          {item.aiGeneration?.generatedByAi && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-600/30 border border-blue-400/40 font-mono text-[10px] text-blue-200">
+                              <Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
+                              AI Generated
+                            </span>
+                          )}
                           <span className="px-1.5 py-0.5 rounded bg-black/75 border border-white/15 font-mono text-[10px] text-zinc-300">
                             v{item.manifest.version}
                           </span>
@@ -1167,6 +1200,19 @@ export function TemplateGalleryModal({
                         {/* Secondary Management Row */}
                         <div className="flex flex-wrap items-center justify-between gap-1 text-[11px]">
                           <div className="flex items-center gap-1">
+                            {!isTypeB && (
+                              <button
+                                type="button"
+                                title="Refine with AI"
+                                aria-label={`Refine ${item.manifest.name} with AI`}
+                                onClick={() =>
+                                  setAiGeneratorState({ open: true, initialTemplate: item })
+                                }
+                                className="p-1.5 rounded border border-blue-500/35 bg-blue-600/15 text-blue-300 hover:text-white hover:bg-blue-600/25 cursor-pointer"
+                              >
+                                <Wand2 className="w-3 h-3" aria-hidden="true" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               title="Rename Template"
@@ -1496,6 +1542,32 @@ export function TemplateGalleryModal({
               }
             }}
             onClose={() => setEditorState((prev) => ({ ...prev, open: false }))}
+          />
+        </Suspense>
+      )}
+
+      {/* Native AI Template Generator & Refiner Modal */}
+      {aiGeneratorState.open && (
+        <Suspense fallback={null}>
+          <AiTemplateGeneratorModal
+            isOpen={aiGeneratorState.open}
+            project={project}
+            projects={projects && projects.length > 0 ? projects : [project]}
+            videoState={videoState}
+            existingCustomTemplates={customTemplates}
+            initialTemplate={aiGeneratorState.initialTemplate}
+            onSaved={(saved, applyNow) => {
+              void refreshCustomTemplates();
+              setLibrarySection('custom');
+              if (applyNow) {
+                onSelectCustomTemplate?.(saved);
+                setAiGeneratorState({ open: false, initialTemplate: null });
+                onClose();
+              } else {
+                showToast(`Saved AI template "${saved.manifest.name}" v${saved.manifest.version}.`);
+              }
+            }}
+            onClose={() => setAiGeneratorState({ open: false, initialTemplate: null })}
           />
         </Suspense>
       )}

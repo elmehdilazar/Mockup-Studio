@@ -1,4 +1,5 @@
 import type {
+  AiGenerationMetadata,
   CustomTemplateCustomizationState,
   DeveloperApprovalRecord,
   ParsedMstpPackage,
@@ -228,6 +229,7 @@ export interface InstallTemplateOptions {
   duplicateStrategy?: 'update' | 'clone';
   developerApproval?: DeveloperApprovalRecord;
   versionNote?: string;
+  aiGeneration?: AiGenerationMetadata;
 }
 
 /**
@@ -288,6 +290,9 @@ export async function installCustomTemplatePackage(
     isFavorite: targetExisting?.isFavorite || false,
     installedAt: targetExisting?.installedAt || now,
     updatedAt: now,
+    aiGeneration: options?.aiGeneration
+      ? structuredClone(options.aiGeneration)
+      : targetExisting?.aiGeneration,
     cloudSync: targetExisting?.cloudSync,
   };
 

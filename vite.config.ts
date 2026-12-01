@@ -33,6 +33,28 @@ export default defineConfig(() => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
+    optimizeDeps: {
+      // Pre-bundle heavy lazily-loaded dependencies (Video Studio, Remotion,
+      // Export, Firebase) at server startup so clicking into Video Studio never
+      // triggers mid-session 504 "Outdated Optimize Dep" dynamic import errors
+      // when HMR is disabled.
+      include: [
+        'react',
+        'react-dom',
+        'lucide-react',
+        'konva',
+        'react-konva',
+        'remotion',
+        '@remotion/player',
+        '@remotion/transitions',
+        '@remotion/web-renderer',
+        'jszip',
+        'jspdf',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+      ],
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modify—file watching is disabled to prevent flickering during agent edits.

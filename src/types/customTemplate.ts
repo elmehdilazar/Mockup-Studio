@@ -439,6 +439,100 @@ export interface TemplateVersionEntry {
   sourceDigest?: string;
 }
 
+export type AiTemplateCreativeIntensity =
+  | 'minimal'
+  | 'premium'
+  | 'extra-creative'
+  | 'experimental';
+
+export type AiTemplateComplexity = 'clean' | 'layered' | 'cinematic';
+
+export type AiTemplateRefinementScope =
+  | 'entire-template'
+  | 'single-scene'
+  | 'storyboard'
+  | 'animation-sequence'
+  | 'device-composition'
+  | 'typography'
+  | 'background'
+  | 'transitions';
+
+export interface AiTemplateReferenceImage {
+  id: string;
+  name: string;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  dataUrl: string;
+  sizeBytes: number;
+}
+
+export interface AiTemplateGenerationSettings {
+  templateName?: string;
+  description: string;
+  creativeIntensity: AiTemplateCreativeIntensity;
+  durationSec: number;
+  aspectRatio: TemplateAspectRatio;
+  animationComplexity: AiTemplateComplexity;
+  language: 'en' | 'fr' | 'ar';
+  preferredVisualStyle?: string;
+  referenceTemplateId?: string;
+  referenceTemplateName?: string;
+  referenceImages?: AiTemplateReferenceImage[];
+}
+
+export interface AiCapabilityGap {
+  id: string;
+  label: string;
+  matchedKeyword: string;
+  reason: string;
+  recommendedApproach: string;
+}
+
+export interface AiCapabilityGapReport {
+  hasAdvancedGaps: boolean;
+  gaps: AiCapabilityGap[];
+  summary: string;
+}
+
+export interface AiGenerationMetadata {
+  generatedByAi: true;
+  model: string;
+  originalPrompt: string;
+  settings: Omit<AiTemplateGenerationSettings, 'referenceImages'> & {
+    referenceImageCount?: number;
+  };
+  creativeSummary?: string;
+  refinementHistory: Array<{
+    at: number;
+    scope: AiTemplateRefinementScope;
+    instruction: string;
+    targetSceneId?: string;
+  }>;
+  validationAttempts: number;
+  generatedAt: number;
+}
+
+export interface AiGeneratedTemplateBundle {
+  manifest: TemplateManifest;
+  templateConfig: DeclarativeTemplateConfig;
+  storyboard: TemplateStoryboardDefinition;
+  animationConfig: TemplateAnimationConfig;
+  readmeMarkdown: string;
+  creativeSummary: string;
+  validationAttempts: number;
+  warnings: TemplateValidationIssue[];
+  compatibility: TemplateCompatibilityReport;
+  capabilityGaps?: AiCapabilityGapReport;
+}
+
+export interface AiTemplateGeneratorStatus {
+  configured: boolean;
+  model: string;
+  schemaVersion: string;
+  remotionVersion: string;
+  availableMotionComponents: number;
+  availableTransitions: number;
+}
+
 export interface StoredCustomTemplate {
   id: string;
   templateId: string;
@@ -460,6 +554,7 @@ export interface StoredCustomTemplate {
   isFavorite: boolean;
   installedAt: number;
   updatedAt: number;
+  aiGeneration?: AiGenerationMetadata;
   cloudSync?: {
     driveFileId?: string;
     driveFolderId?: string;

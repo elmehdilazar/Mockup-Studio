@@ -131,3 +131,21 @@ Custom templates use the exact same Remotion composition pipeline in both live `
 1. Apply your custom template to any website project.
 2. Adjust resolution (`1080p`, `4K`, `Vertical 9:16`, `Square 1:1`), FPS (`30`/`60`), and bitrate in **Export Quality**.
 3. Click **Export MP4**. Mockup Studio renders your custom template deterministically frame-by-frame using your project's cached screenshots and validates the resulting MP4 container before download.
+
+---
+
+## 9. Native AI Template Generator (Built-In Gemini Studio)
+
+You no longer have to leave Mockup Studio or upload technical specs to create brand-new templates:
+
+1. Open **Video Studio → Templates → My Custom Templates** and choose one of the three creation methods:
+   - **Generate with AI**: Opens the built-in **Native AI Template Generator**.
+   - **Import Template**: Opens the 7-Step MSTP Import Wizard.
+   - **Create Manually**: Opens the declarative manual template editor.
+2. Describe your desired video style in plain language (e.g., *Cinematic Architecture*, *Swiss Editorial*, or *Futuristic Tech*), choose **Creative Intensity**, **Duration**, **Aspect Ratio**, **Animation Complexity**, **Language**, optional **Reference Template**, and up to 3 optional **Reference Moodboard Images**.
+3. Click **Generate Template** (or **Generate Creative Variations** for 3 contrasting concepts). Mockup Studio automatically supplies Gemini (`gemini-4-hydrogen`) with the live 18-component animation library, 10 transitions, camera movements, universal asset bindings, and strict JSON schema, then validates the generated package through the real MSTP validator with an automatic self-healing retry loop (up to 3 attempts).
+4. **Live Preview & Project Switcher**: Play the generated template immediately in the Remotion Player, jump to individual scenes, regenerate any single scene, and switch across all your website projects (or preview with clearly labeled demonstration plates if a project has no captured screenshots yet).
+5. **Refine with AI & Undo**: Iterate in natural language across 8 scopes (entire template, selected scene, storyboard, animation sequence, device composition, typography, background, transitions) with an undo history stack to revert any change.
+6. **Advanced Capabilities (Type B Spec Export)**: If your description asks for effects beyond the sandboxed declarative engine (such as custom WebGL/GLSL shaders, fluid physics, or Lottie/Rive runtimes), Mockup Studio transparently explains the limitation and lets you export a **Type B Developer Technical Specification (`.md`)** for Claude, Codex, or Antigravity—never `eval()`-executing unreviewed code.
+7. **Save & Export**: Save to **My Custom Templates** (persisted in IndexedDB with original prompt, settings, and refinement history) and export portable `.mstp.zip` / `.mstp.json` packages anytime.
+

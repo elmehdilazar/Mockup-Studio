@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazyWithRetry } from '../../lib/lazyWithRetry';
 import {
   AlertCircle,
   Clapperboard,
@@ -107,13 +108,13 @@ import { VideoRenderModal } from './VideoRenderModal';
 import { VideoSceneInspector } from './VideoSceneInspector';
 import { VideoTimeline } from './VideoTimeline';
 
-const AiVideoWorkflowPanel = lazy(() =>
+const AiVideoWorkflowPanel = lazyWithRetry(() =>
   import('./AiVideoWorkflowPanel').then((m) => ({ default: m.AiVideoWorkflowPanel }))
 );
-const TemplateGalleryModal = lazy(() =>
+const TemplateGalleryModal = lazyWithRetry(() =>
   import('./TemplateGalleryModal').then((m) => ({ default: m.TemplateGalleryModal }))
 );
-const CustomTemplateEditorModal = lazy(() =>
+const CustomTemplateEditorModal = lazyWithRetry(() =>
   import('./CustomTemplateEditorModal').then((m) => ({ default: m.CustomTemplateEditorModal }))
 );
 
@@ -1920,6 +1921,7 @@ export function VideoStudioWorkspace({
             <TemplateGalleryModal
               isOpen={isTemplateGalleryOpen}
               project={project}
+              projects={projects}
               videoState={videoState}
               activeStyleId={videoState.stylePreset}
               activeCustomTemplateId={videoState.activeCustomTemplateId}

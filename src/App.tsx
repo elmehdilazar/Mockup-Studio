@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazyWithRetry } from './lib/lazyWithRetry';
 import { AlertTriangle, Download, Loader2, ShieldCheck, X } from 'lucide-react';
 import { AppErrorBoundary } from './components/AppErrorBoundary';
 import { LeftSidebar, type SidebarTab } from './components/LeftSidebar';
@@ -48,23 +49,23 @@ import type {
 } from './types/mockup';
 import type { VideoProjectState } from './types/video';
 
-const VideoStudioWorkspace = lazy(() =>
+const VideoStudioWorkspace = lazyWithRetry(() =>
   import('./components/video/VideoStudioWorkspace').then((m) => ({
     default: m.VideoStudioWorkspace,
   }))
 );
-const ExportModal = lazy(() =>
+const ExportModal = lazyWithRetry(() =>
   import('./components/ExportModal').then((m) => ({ default: m.ExportModal }))
 );
-const ProjectsModal = lazy(() =>
+const ProjectsModal = lazyWithRetry(() =>
   import('./components/ProjectsModal').then((m) => ({ default: m.ProjectsModal }))
 );
-const ScreenshotViewerModal = lazy(() =>
+const ScreenshotViewerModal = lazyWithRetry(() =>
   import('./components/ScreenshotViewerModal').then((m) => ({
     default: m.ScreenshotViewerModal,
   }))
 );
-const CloudStorageModal = lazy(() =>
+const CloudStorageModal = lazyWithRetry(() =>
   import('./components/CloudStorageModal').then((m) => ({
     default: m.CloudStorageModal,
   }))

@@ -9,6 +9,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { exportRecoveryBackupJson, setSafeModeFlag } from '../lib/projectStorage';
+import {
+  clearDynamicImportReloadGuard,
+  isDynamicImportError,
+} from '../lib/lazyWithRetry';
 
 interface AppErrorBoundaryProps {
   children: React.ReactNode;
@@ -22,6 +26,7 @@ interface AppErrorBoundaryProps {
 
 interface AppErrorBoundaryState {
   hasError: boolean;
+  isModuleFetchError: boolean;
   errorMessage: string;
   errorStack: string;
   componentStack: string;
@@ -37,6 +42,7 @@ export class AppErrorBoundary extends React.Component<
     super(props);
     this.state = {
       hasError: false,
+      isModuleFetchError: false,
       errorMessage: '',
       errorStack: '',
       componentStack: '',
@@ -55,6 +61,7 @@ export class AppErrorBoundary extends React.Component<
     const stack = error instanceof Error && error.stack ? error.stack : '';
     return {
       hasError: true,
+      isModuleFetchError: isDynamicImportError(error),
       errorMessage: message,
       errorStack: stack,
     };
@@ -72,8 +79,14 @@ export class AppErrorBoundary extends React.Component<
   }
 
   handleRetry = () => {
+    if (this.state.isModuleFetchError) {
+      clearDynamicImportReloadGuard();
+      window.location.reload();
+      return;
+    }
     this.setState({
       hasError: false,
+      isModuleFetchError: false,
       errorMessage: '',
       errorStack: '',
       componentStack: '',
@@ -188,7 +201,7 @@ export class AppErrorBoundary extends React.Component<
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-              Retry
+              {this.state.isModuleFetchError ? 'Reload Updated Module' : 'Retry'}
             </button>
 
             {this.props.onReturnToDashboard && (
